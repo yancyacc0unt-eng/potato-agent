@@ -10,13 +10,16 @@ LM Studio 本地服务： http://127.0.0.1:1234
 模型上下文：        8,192 tokens
 ```
 
+如果你的电脑上有其他模型，也可以进行切换。
+
 ![Potato Agent 欢迎页](docs/screenshots/welcome.png)
 
-> 应用没有第三方 npm 依赖，只需要 Node.js 和一个正在运行的 LM Studio 本地服务。所有会话、设置和 Skills 都存在本机 `data/`，文件工具默认只操作 `workspace/`。
+> 应用本体没有第三方 npm 依赖。它既可以作为本地 Web 服务运行，也可以一键打包成原生 **WebView2 桌面应用**（内嵌 Node 运行时，双击 exe 即可打开）。LM Studio 继续在后台提供本地模型服务。
 
 ## 目录
 
 - [快速开始](#快速开始)
+- [WebView2 桌面版与一键构建](#webview2-桌面版与一键构建)
 - [三档权限](#三档权限)
 - [内置工具](#内置工具)
 - [小模型适配设计](#小模型适配设计)
@@ -32,8 +35,9 @@ LM Studio 本地服务： http://127.0.0.1:1234
 ### 环境要求
 
 - Windows 10 / 11（PowerShell 工具基于 Windows PowerShell 5.1）
-- Node.js ≥ 22（开发和测试使用 Node 26）
 - LM Studio 已启动本地服务器，并加载了 `claude-toolcall-slm-2b-safetensors`（或其他模型）
+- **从源码构建/运行**：Node.js ≥ 22（测试使用 Node 26）。要构建 WebView2 桌面版，还需要 .NET SDK 8 或更新版本（本机用 .NET SDK 11 构建通过）以及首次还原 NuGet 包的网络。
+- **只运行已打包的 `dist\PotatoAgent` 或 ZIP**：不需要安装 Node.js 或 .NET；Windows 需要 Microsoft Edge WebView2 Runtime（Windows 11 通常自带，本机为 159.0）。
 
 在 LM Studio 的 **Developer → Local Server** 页面确认：
 
@@ -43,18 +47,35 @@ LM Studio 本地服务： http://127.0.0.1:1234
 
 ### 启动
 
-双击 `start.cmd`，或在 PowerShell 中运行：
+**推荐：双击 `start.cmd`**。它会检查桌面宿主、前端和内置 Node 是否已是最新构建；如果缺失或源码有更新，会先自动完成一次 WebView 构建（不跑测试、不重新打 ZIP），然后启动 `dist\PotatoAgent\PotatoAgent.exe`。第一次构建需要 .NET SDK 和网络来还原 WebView2 包，之后启动通常是秒开。
+
+如果要生成完整的可分发 ZIP（会先跑全部测试）：
 
 ```powershell
 cd C:\Users\yancy\Documents\MyProjects\potato-agent
-node server.mjs --open
+.\build.cmd
 ```
 
-打开 <http://127.0.0.1:4317>。不需要 `npm install`。
+输出：
 
-也可以不用自动打开浏览器：`npm start`。停止服务按 `Ctrl+C`。
+```text
+dist\PotatoAgent\PotatoAgent.exe        # 直接运行
+dist\PotatoAgent-win-x64.zip            # 可分发包（含 app、node、exe、README）
+dist\PotatoAgent-win-x64.sha256         # ZIP 校验值
+dist\BUILD-INFO.txt                     # 构建信息
+```
 
-第一次打开会看到欢迎页和三个可以直接点击的练习任务。默认工作区里的 `workspace/notes.txt` 和 `workspace/README.md` 是安全练习材料。
+`build.cmd` 的运行流程：单元测试 → `dotnet publish`（.NET 8 自包含、单文件 WebView2 宿主）→ 组装 `dist\PotatoAgent`（复制 `server.mjs`、`src/`、`public/`、内置 `node.exe`、示例工作区、README）→ 生成 ZIP 和 SHA256。可传 `-SkipTests` 或 `-NoZip`，例如 `build.cmd -SkipTests`。
+
+不想用桌面壳时仍可运行浏览器版：
+
+```powershell
+.\start-browser.cmd        # = node server.mjs --open，打开 http://127.0.0.1:4317
+```
+
+也可以 `npm start`（不自动打开浏览器）。不需要 `npm install`。
+
+第一次打开会看到欢迎页和三个可以直接点击的练习任务。源码/浏览器模式使用项目里的 `workspace/notes.txt` 和 `workspace/README.md` 作为练习材料；桌面版首次启动会把它们复制到“文档\PotatoAgent\workspace”。
 
 ### 换模型或换工作区
 
@@ -66,6 +87,63 @@ node server.mjs --open
 - 调整温度（默认 `0.05`）、最大回答 tokens（默认 `650`）和单轮最多工具步数（默认 `12`）。
 
 切换工作区不会移动或删除文件，但会清空所有对话里的“已读取”状态，之后的修改会重新读取文件。
+
+## WebView2 桌面版与一键构建
+
+桌面版是一个原生 WinForms 窗口 + Microsoft Edge WebView2 控件，启动的是随包附带的 Node 后端。它**不是**把 `http://127.0.0.1:4317` 简单用浏览器打开：程序会自动分配空闲端口、启动随包附带的 `node.exe`，等待 `/api/health` 就绪后导航到 WebView2；关闭窗口时，终止 Node 及其 PowerShell 子进程。Node 进程被放入带 `KILL_ON_JOB_CLOSE` 的 Windows Job Object，因此即使桌面壳异常退出，后端也不会变成孤儿进程。
+
+### 一键脚本
+
+| 脚本 | 用途 |
+|---|---|
+| `start.cmd` | 一键启动桌面应用；若尚未构建或源码比上次构建新，会先自动构建（对应 `build-desktop.ps1 -ForLaunch`） |
+| `build.cmd` | 一键完整构建：测试 → 发布 WebView2 宿主 → 组装 → ZIP + SHA256 |
+| `build-desktop.ps1` | 构建逻辑本体；支持 `-ForLaunch`、`-SkipTests`、`-NoZip` |
+| `start-browser.cmd` | 原来的浏览器开发模式（Node 直接监听 4317） |
+| `npm run test:desktop` | 启动已打包的 exe，在独立数据目录下通过临时 CDP 端口检查 WebView2 页面、真实模型任务、关闭后的后端清理 |
+
+### 桌面版目录
+
+桌面版把用户数据写到固定位置，不写入安装包目录（因此包可以放在只读目录或解压到任意位置）：
+
+| 内容 | 位置 |
+|---|---|
+| 会话、设置、Skills | `%LOCALAPPDATA%\PotatoAgent\data` |
+| WebView2 缓存/配置 | `%LOCALAPPDATA%\PotatoAgent\WebView2` |
+| 后台服务日志 | `%LOCALAPPDATA%\PotatoAgent\logs\server.log` |
+| 默认工作区 | `文档\PotatoAgent\workspace`（首次启动且为空时复制示例文件） |
+
+桌面版首次启动会写入 `%LOCALAPPDATA%\PotatoAgent\workspace-initialized` 标记，之后即使用户清空工作区也不会再次自动填回示例文件。分发包里的 `README.txt` 包含这些说明。
+
+### 桌面壳的细节
+
+- 单实例：再次双击时提示“Potato Agent 已经在运行”。
+- 缺少 WebView2 Runtime 时弹窗说明并给出微软官方安装链接。
+- 外链（Markdown 里的 http/https 链接）用系统默认浏览器打开，不在应用里新开 WebView。
+- 关闭窗口先 `Kill(entireProcessTree: true)` 并立即关闭 Job 对象，不会留下 `node.exe`、PowerShell 或 `msedgewebview2` 数据锁。
+- WebView2 使用独立的用户数据目录，开发/测试可用环境变量覆盖数据与工作区：
+  - `POTATO_APP_DATA_DIR` → 替换 `%LOCALAPPDATA%\PotatoAgent`
+  - `POTATO_APP_WORKSPACE_DIR` → 替换默认工作区
+  - `POTATO_DATA_DIR` / `POTATO_WORKSPACE_DIR` → 传给 Node 后端（桌面壳会自动设置）
+- 分发包不携带 WebView2 Runtime 安装器；Windows 11 和绝大多数已更新 Windows 10 已自带。若没有，可从微软官网安装 Evergreen Runtime。
+
+### 分发包里有什么
+
+```text
+PotatoAgent/
+├─ PotatoAgent.exe        # 约 63 MB，.NET 8 自包含单文件宿主，内嵌 WebView2Loader
+├─ app/
+│  ├─ server.mjs          # 本地 Agent 后端
+│  ├─ src/                # 与源码仓库相同的后端模块
+│  ├─ public/             # 无框前端
+│  ├─ seed-workspace/     # 首次启动复制到文档工作区的示例
+│  └─ package.json
+├─ node/node.exe          # 约 95 MB，随包附带的 Node.js（免安装）
+├─ README.txt             # 中文使用说明
+└─ .build-stamp
+```
+
+**不要把 `workspace-initialized`、`%LOCALAPPDATA%\PotatoAgent\data` 与应用包混在一起当成应用安装目录**；升级只需替换应用文件夹，用户数据会保留。
 
 ## 三档权限
 
@@ -262,7 +340,7 @@ Invoke-RestMethod http://127.0.0.1:4317/api/bootstrap -Headers $headers
 ```text
 potato-agent/
 ├─ server.mjs                 # 启动入口
-├─ start.cmd                  # 双击启动并打开浏览器
+├─ start.cmd                  # 一键构建（如需）并启动 WebView2 桌面版
 ├─ src/
 │  ├─ agent.mjs               # Agent 循环、审批等待、取消、小模型适配
 │  ├─ runtime.mjs             # 服务装配、设置、bootstrap
@@ -283,11 +361,21 @@ potato-agent/
 ├─ examples/skills/           # 可导入的示例 Skill
 ├─ test/
 │  ├─ unit/                   # 33 项单元/集成测试（假 LM Studio + 真 PowerShell 安全沙盒）
-│  └─ live-smoke.mjs          # 对真实 LM Studio 的 6 个端到端场景
+│  ├─ live-smoke.mjs          # 对真实 LM Studio 的 6 个端到端场景
+│  └─ desktop-smoke.mjs       # 已打包 WebView2 应用的桌面冒烟测试（隔离数据目录）
+├─ desktop/
+│  ├─ PotatoAgent.WebView/    # C# WinForms + WebView2 桌面宿主（.NET 8）
+│  └─ PACKAGE-README.txt      # 分发包内置 README 的源文件
+├─ build-desktop.ps1          # 一键构建逻辑（publish / 组装 / ZIP / SHA256）
+├─ build.cmd                  # 一键完整构建入口
+├─ start.cmd                  # 一键构建（如需）并启动桌面版
+├─ start-browser.cmd          # 浏览器开发模式
+├─ build/                     # 发布中间文件（已忽略）
+├─ dist/                      # 桌面成品与 ZIP（已忽略）
 └─ docs/                      # 截图与测试报告
 ```
 
-运行后会生成 `data/`（已加入 `.gitignore`）：`state.json`、`state.json` 原子临时文件、`skills/`。想彻底重置应用状态，请先停止服务，再移走/重命名 `data/`；**不要删除 `workspace/`，除非你确认里面没有想保留的文件**。
+源码/浏览器模式运行后会生成 `data/`（已加入 `.gitignore`）：`state.json`、`skills/`。桌面版的对应目录在 `%LOCALAPPDATA%\PotatoAgent\data`。想彻底重置源码模式状态，请先停止服务，再移走/重命名 `data/`；**不要删除 `workspace/`，除非你确认里面没有想保留的文件**。
 
 ## 测试
 
@@ -297,6 +385,9 @@ npm test
 
 # 6 个真实 LM Studio 场景；使用临时工作区，不会动你的 workspace/ 和 data/
 npm run test:live
+
+# 需要先执行 build.cmd；启动打包后的 exe，用独立数据目录完成一次真实模型任务并验证退出清理
+npm run test:desktop
 ```
 
 `npm run test:live` 默认连接：
@@ -312,6 +403,14 @@ npm run test:live
 4. 工作区内修改：PowerShell 仍需批准，批准后执行 `Get-ChildItem` 并正确列出文件；
 5. Skills：加载用户在界面里添加的 Skill 后生成回答；
 6. 人工审查：拒绝 `Write` 后文件没有出现。
+
+`npm run test:desktop` 会自动：
+
+- 在临时目录创建隔离的 appdata / workspace，并用文件系统确认首次启动正确复制了示例文件；
+- 启动打包后的 `PotatoAgent.exe`，通过临时 CDP 端口连接 WebView2 页面，确认欢迎页、三档权限、LM Studio 连接状态和 `/api/health`；
+- 真实点击第一张任务卡，等图中模型完成 `Read` 并返回含“苹果”的回答；
+- 确认状态写入隔离 appdata（不写入开发者 `data/`）；
+- 发送 `WM_CLOSE` 正常关闭窗口，并验证内置后端端口不再可访问、日志出现停服记录。
 
 最近一次真实测试记录见 [docs/LIVE_TEST_REPORT.md](docs/LIVE_TEST_REPORT.md)。
 
@@ -346,7 +445,11 @@ node server.mjs
 
 **如何备份或迁移？**
 
-备份 `data/`（会话、设置、Skills）和你的 `workspace/` 即可。状态文件指向绝对工作区路径；迁移到另一台电脑后，请在设置里重新选择工作区。
+源码/浏览器模式：备份项目下 `data/`（会话、设置、Skills）和你的 `workspace/`。桌面版：备份 `%LOCALAPPDATA%\PotatoAgent\data` 和“文档\PotatoAgent\workspace”。状态文件记录的是绝对工作区路径；迁移到另一台电脑后，请在设置里重新选择工作区。
+
+**双击 `start.cmd` 后窗口没有出现 / 构建失败**
+
+先看 PowerShell 输出。首次构建需要 Node.js ≥22、.NET SDK 8+，并能访问 NuGet 还原 `Microsoft.Web.WebView2`。构建脚本会在 `dist\PotatoAgent` 生成程序与日志；若提示 WebView2 Runtime 缺失，请安装微软 Evergreen Runtime。后台启动错误也会显示日志末尾并写入 `%LOCALAPPDATA%\PotatoAgent\logs\server.log`。
 
 **会不会把我的电脑弄坏？**
 

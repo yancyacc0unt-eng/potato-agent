@@ -86,4 +86,43 @@ All 6 live scenarios passed with claude-toolcall-slm-2b-safetensors.
 
 - 小模型输出的**事实准确性**与遵守 Skill 格式的稳定性不是应用层面能完全保证的；重要文件操作请保留人工审查并查看差异。
 - PowerShell 的静态安全检查不是 OS 沙箱，无法覆盖所有混淆或间接执行方式。
-- 尚未做打包/安装器；当前是 Node 本地服务 + 浏览器界面。
+- 尚未制作 MSI 安装器；当前提供免安装文件夹、ZIP 分发包和原生 WebView2 桌面程序。WebView2 Runtime 使用系统已有的 Evergreen Runtime，未随 ZIP 携带。
+
+## 7. WebView2 桌面打包验证
+
+在完成应用本体后，使用以下环境完成了打包和实机验证：
+
+- .NET SDK 11.0.101；宿主目标 `net8.0-windows`，发布为 .NET 8 自包含单文件 win-x64 exe
+- `Microsoft.Web.WebView2` 1.0.4402.50
+- Microsoft Edge WebView2 Runtime 159.0.4402.55（系统已安装，未随包分发）
+- Node.js v26.15.0（打包时复制其 `node.exe` 作为随包运行时）
+
+### 7.1 `build.cmd` 结果
+
+- 33 / 33 单元/集成测试通过；
+- 生成 `dist\PotatoAgent\PotatoAgent.exe`（约 63.2 MB）、`app\`（后端 + 前端 + seed-workspace）、`node\node.exe`（约 95.3 MB）、`README.txt`；
+- 生成 `dist\PotatoAgent-win-x64.zip`（99,529,736 字节，约 94.9 MiB）；
+- ZIP SHA256：`ae79d28e955c8f90a4ce3c139b8573393e8dfeca2381c1612c6d9a85107bff9a`。
+
+构建日志中 `MSB3277`（WebView2 包同时带入的 WPF `WindowsBase` 版本提示）为警告，不影响构建或运行；实际使用的是 WinForms 的 `Microsoft.Web.WebView2.WinForms` 控件。
+
+### 7.2 `npm run test:desktop` 结果（打包后的 exe）
+
+```text
+DESKTOP SMOKE OK: packaged WebView2 app launched, seeded its workspace,
+completed a real-model task, and cleaned up its backend.
+```
+
+具体验证：
+
+- 使用隔离的 `POTATO_APP_DATA_DIR` 和 `POTATO_APP_WORKSPACE_DIR` 启动打包 exe；未使用开发者目录下的 `data/` 或 `workspace/`；
+- 首次启动在临时工作区正确复制 `notes.txt`、`README.md`，`notes.txt` 含“苹果”；
+- 通过 WebView2 的临时调试端口连接页面并检查 DOM：欢迎页可见、三档权限文案齐全、`/api/health` 返回 `version: 1.1.0`、LM Studio 显示已连接并选中 `claude-toolcall-slm-2b-safetensors`、无 console/运行时异常；
+- 在该 WebView2 窗口中用 `Runtime.evaluate` 真实点击第一张任务卡，模型完成 `Read` 并回答“周末采购清单：- 苹果- 牛奶- 面包- 鸡蛋- 备注：苹果要挑脆一点的。”；页面无通知、工具状态“已完成”、发送按钮恢复，状态写入隔离的 appdata；
+- 通过 `CloseMainWindow()` 发送 `WM_CLOSE` 正常关闭窗口；10 秒内进程退出，原后端端口 `/api/health` 不再可达，日志同时出现 `Backend healthy at ...` 与 `Desktop window closed; stopping bundled backend.`，确认随包 Node 后端没有被遗留。
+
+另将最终 ZIP 解压到临时目录，把 `POTATO_DESKTOP_EXE` 指向解压后的 `PotatoAgent.exe`，再次运行同一桌面冒烟测试，全部通过——说明 ZIP 是自包含可运行的（只需系统现有的 WebView2 Runtime 和 LM Studio）。
+
+### 7.3 `start.cmd` 一键启动验证
+
+用隔离数据目录运行 `cmd.exe /c start.cmd`：脚本识别到构建已是最新，直接启动 `dist\PotatoAgent\PotatoAgent.exe`；约数秒内 WebView2 页面出现并连接到 LM Studio。随后用 `CloseMainWindow()` 关闭，窗口退出，随包 `node.exe`（独立 PID）同时消失，日志含停服记录。首次构建/源码变更时同一脚本会调用 `build-desktop.ps1 -ForLaunch` 自动重构建。
