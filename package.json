@@ -1,6 +1,6 @@
 {
   "name": "potato-agent",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "A local, permission-aware agent built for small models served by LM Studio.",
   "type": "module",

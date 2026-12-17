@@ -13,13 +13,13 @@ import { createHttpServer } from './http.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const PROJECT_ROOT = path.resolve(__dirname, '..');
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.1.0';
 
 export const DEFAULT_SETTINGS = {
   baseUrl: 'http://127.0.0.1:1234',
   model: 'claude-toolcall-slm-2b-safetensors',
   workspace: '',
-  temperature: 0.1,
+  temperature: 0.05,
   maxOutputTokens: 650,
   maxSteps: 12,
 };

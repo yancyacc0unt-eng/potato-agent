@@ -15,6 +15,10 @@ import {
   isSuspiciousFinal,
   titleFromTask,
   taskWantsMutation,
+  taskRequestsReplaceAll,
+  looksLikeClaimedAction,
+  inferSkillNameFromTask,
+  buildLoadedSkillMessages,
 } from './prompts.mjs';
 import { chatCompletion, LMStudioError } from './lmstudio.mjs';
 
@@ -321,6 +325,9 @@ export class AgentService {
 
   async _generateFinal(thread, run, task, steps) {
     const settings = this.getSettings();
+    // If nothing succeeded, a deterministic explanation is safer than letting the
+    // small model invent a "final answer" while looking at error records.
+    if (!steps.some((s) => s.status === 'success')) return finalFallbackFromSteps({ task, steps });
     let lastError = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       if (run.cancelled) return null;
@@ -357,17 +364,54 @@ export class AgentService {
     this._completeRun(thread, run, finalText);
   }
 
-  _reminderAfterStep(step, wantsMutation = true) {
-    let extra = '';
-    if (step.status === 'blocked') extra = `上一步被安全策略拦截，没有执行：${step.result?.summary || step.error || ''}。不要尝试绕过安全策略。`;
-    else if (step.status === 'error') extra = `上一步没有成功，工具返回了错误：${truncate(step.result?.summary || step.error || '', 300)}。请读懂错误后修正，不要原样重试。`;
-    else if (step.status === 'denied') extra = '用户拒绝了这个操作，它没有执行。不要重复它，请说明未执行或提出替代方案。';
-    return continuationReminder({
-      extra,
-      includeEditHint: wantsMutation && (step.name === 'Read' || step.name === 'Edit'),
-      readOnly: !wantsMutation,
-      lastStep: step,
-    });
+  _nextStepGuidance(step, wantsMutation = true) {
+    if (step.status === 'success') {
+      if (step.name === 'Read' && !wantsMutation) {
+        return {
+          reminder: null,
+          lastToolHint: 'Read 已成功，结果就是上面给出的真实文件内容。请直接用中文回答用户的问题，不要再调用 Read 或任何其他工具。',
+        };
+      }
+      if (step.name === 'PowerShell' && !wantsMutation) {
+        return {
+          reminder: 'The PowerShell tool succeeded. Its real output is above. Answer the user concisely in Chinese. Do not call any tools.',
+          lastToolHint: null,
+        };
+      }
+      if (step.name === 'ListFiles' && !wantsMutation) {
+        return {
+          reminder: 'The ListFiles tool succeeded. Its real output is above. Answer the user concisely in Chinese. Do not call any tools.',
+          lastToolHint: null,
+        };
+      }
+      if (step.name === 'Read' && wantsMutation) {
+        return {
+          reminder: null,
+          lastToolHint: 'Read 已成功，文件还没有被修改。请调用 Edit 或 Write 继续完成修改；不要再次调用 Read。',
+        };
+      }
+      if (['Write', 'Edit', 'Delete'].includes(step.name)) {
+        return { reminder: '修改已成功保存。请直接告诉用户修改结果，不要再调用工具。', lastToolHint: null };
+      }
+      if (step.name === 'LoadSkill') {
+        return { reminder: 'Skill 已成功加载，完整说明就在上面的工具结果里。请按它的说明继续完成用户任务，不要重复加载同一个 Skill。', lastToolHint: null };
+      }
+      return { reminder: '工具已成功执行。请继续完成用户任务；如果已经完成，直接用中文简短回答，不要再调用工具。', lastToolHint: null };
+    }
+    if (step.status === 'denied') {
+      return { reminder: `用户拒绝了上一步 ${step.name}，它没有执行。不要重复这个操作；请简短告诉用户这一步没有执行，或提出替代方案。`, lastToolHint: null };
+    }
+    if (step.status === 'blocked') {
+      return { reminder: '上一步被安全策略拦截，没有执行。不要尝试绕过安全策略；请向用户说明，或换一种允许的做法。', lastToolHint: null };
+    }
+    if (step.status === 'error') {
+      const errorSummary = truncate(step.result?.summary || step.error || '工具返回了错误', 220);
+      const editHint = step.name === 'Edit'
+        ? ' 如果是 old_string 找不到或出现多次：请重新 Read 文件，再复制要改的文字，或提供更长的唯一片段；全部替换时设 replace_all=true。'
+        : '';
+      return { reminder: `上一步 ${step.name} 没有成功：${errorSummary}。请读懂错误后修正，不要原样重复同一次调用。${editHint}`, lastToolHint: null };
+    }
+    return { reminder: null, lastToolHint: null };
   }
 
   async _runTurn(thread, run) {
@@ -376,9 +420,12 @@ export class AgentService {
     const wantsMutation = taskWantsMutation(userEvent.content);
     let stepsUsed = 0;
     let reminder = null;
+    let lastToolHint = null;
     let formatRetries = 0;
     let duplicateRetries = 0;
     let compactUsed = false;
+    let prematureClaimRetries = 0;
+    const autoReadTried = new Set();
 
     while (true) {
       if (run.cancelled) return;
@@ -390,7 +437,7 @@ export class AgentService {
       }
 
       const skills = this.skills.list();
-      let messages = buildAgentMessages({ thread, workspace: settings.workspace, mode: thread.mode, skills, reminder, compact: compactUsed });
+      let messages = buildAgentMessages({ thread, workspace: settings.workspace, mode: thread.mode, skills, reminder, lastToolHint, compact: compactUsed });
       let result;
       try {
         result = await this._chat(thread, run, messages);
@@ -398,7 +445,7 @@ export class AgentService {
         if (run.cancelled) return;
         if (error instanceof LMStudioError && error.code === 'context_length' && !compactUsed) {
           compactUsed = true;
-          messages = buildAgentMessages({ thread, workspace: settings.workspace, mode: thread.mode, skills, reminder, compact: true });
+          messages = buildAgentMessages({ thread, workspace: settings.workspace, mode: thread.mode, skills, reminder, lastToolHint, compact: true });
           try {
             result = await this._chat(thread, run, messages);
           } catch (retryError) {
@@ -435,10 +482,8 @@ export class AgentService {
         if (parsed.malformed) {
           formatRetries += 1;
           if (formatRetries <= 3) {
-            reminder = continuationReminder({
-              extra: `上一条回复的工具调用格式无效，系统没有执行：${truncate(parsed.errors.join('；'), 260)}。请只输出一个合法的 <tool_call>{"name":"工具名","arguments":{...}}</tool_call>，或直接给最终答复。`,
-              readOnly: !wantsMutation,
-            });
+            reminder = '上一条工具调用格式无效，系统没有执行。请只输出一个合法的单行调用 <tool_call>{"name":"工具名","arguments":{...}}</tool_call>，或直接给出最终答复。';
+            lastToolHint = null;
             continue;
           }
           await this._finishWithFinal(thread, run, '模型连续返回了无法解析的工具格式。');
@@ -448,7 +493,8 @@ export class AgentService {
         if (!candidate) {
           formatRetries += 1;
           if (formatRetries <= 3) {
-            reminder = continuationReminder({ extra: '你刚才没有输出任何内容。请根据任务继续：只输出一个下一步的 <tool_call>，或直接给出中文最终答复。', readOnly: !wantsMutation });
+            reminder = '请给出中文最终答复，或输出一个下一步的 <tool_call>。';
+            lastToolHint = null;
             continue;
           }
           await this._finishWithFinal(thread, run, '模型没有返回可解析的文本。');
@@ -460,6 +506,17 @@ export class AgentService {
           this._completeRun(thread, run, finalText);
           return;
         }
+        if (this._turnSteps(thread, run.turnId).length === 0 && looksLikeClaimedAction(candidate)) {
+          prematureClaimRetries += 1;
+          if (prematureClaimRetries <= 2) {
+            reminder = '你还没有调用任何工具，不能声称已经执行、读取或完成了操作；用普通文字写 LoadSkill=... 或 Read(...) 不算调用工具。请只输出一个真正的 <tool_call>{"name":"工具名","arguments":{...}}</tool_call>，例如加载 Skill 用 <tool_call>{"name":"LoadSkill","arguments":{"name":"技能名"}}</tool_call>。不要编造执行结果。';
+            lastToolHint = null;
+            continue;
+          }
+          this._addNotice(thread, run, 'warn', '模型没有调用工具，却声称已经执行了操作；系统没有采信或执行任何内容。');
+          await this._finishWithFinal(thread, run, null);
+          return;
+        }
         this._completeRun(thread, run, candidate);
         return;
       }
@@ -467,42 +524,65 @@ export class AgentService {
       if (normalizeError) {
         formatRetries += 1;
         if (formatRetries <= 3) {
-          reminder = continuationReminder({ extra: `上一条工具调用没有执行：${normalizeError}\n请只使用可用的工具名和正确的 JSON 参数，一次只调用一个工具。`, readOnly: !wantsMutation });
+          reminder = `上一条调用没有执行：${normalizeError} 请只使用可用的工具名，并给出正确的 JSON 参数。`;
+          lastToolHint = null;
           continue;
         }
         await this._finishWithFinal(thread, run, '模型多次调用不存在的工具。');
         return;
       }
       formatRetries = 0;
-      const call = normalized[0];
+      let call = normalized[0];
+      if (call.name === 'LoadSkill' && (typeof call.args.name !== 'string' || !call.args.name.trim())) {
+        const inferredSkill = inferSkillNameFromTask(userEvent.content, this.skills.list());
+        if (inferredSkill) {
+          call = { name: 'LoadSkill', args: { ...call.args, name: inferredSkill } };
+          this._addNotice(thread, run, 'info', `已根据任务自动补全 Skill 名称：${inferredSkill}。`);
+          this.store.save();
+        }
+      }
       const multiCallNote = normalized.length > 1 ? '你刚才一次输出了多个不同的工具调用，系统只处理了第一个。一次只能调用一个工具。' : '';
       const steps = this._turnSteps(thread, run.turnId);
-      const sig = callSignature(call.name, call.args);
+      let sig = callSignature(call.name, call.args);
       const prior = [...steps].reverse().find((s) =>
         callSignature(s.name, s.args) === sig && ['success', 'running', 'awaiting_approval', 'denied', 'blocked'].includes(s.status),
       );
 
       if (prior) {
-        duplicateRetries += 1;
-        if (parsed.text.trim()) {
+        if (parsed.text.trim() && !(prior.name === 'Read' && prior.status === 'success' && !wantsMutation)) {
           await this._finishWithFinal(thread, run, null);
           return;
         }
-        if (duplicateRetries <= 3) {
-          const stateText = prior.status === 'success' ? '已经成功'
-            : prior.status === 'denied' ? '已被用户拒绝'
-              : prior.status === 'blocked' ? '已被安全策略拦截' : '正在等待确认';
-          this._addNotice(thread, run, 'info', `已拦下重复调用 ${call.name}（未重复执行）`);
-          reminder = continuationReminder({
-            extra: `${multiCallNote}${multiCallNote ? '\n' : ''}系统没有执行你刚才的重复调用：${call.name} ${oneLine(safeJson(call.args, 0), 120)} ${stateText}。不要重复该操作。`,
-            includeEditHint: wantsMutation && (call.name === 'Read' || call.name === 'Edit'),
-            readOnly: !wantsMutation,
-          });
-          this.store.save();
-          continue;
+        const priorMutation = ['Write', 'Edit', 'Delete', 'PowerShell'].includes(prior.name);
+        // Repeating a successful mutation is dangerous; never run it twice. A repeated
+        // read after the task has clearly moved on also means the small model is stuck.
+        if ((prior.status === 'success' && priorMutation) || duplicateRetries >= 1) {
+          await this._finishWithFinal(thread, run, prior.status === 'success'
+            ? '模型重复了已成功的步骤，系统已停止继续调用工具。'
+            : '模型重复了不可执行的步骤，系统已停止继续调用工具。');
+          return;
         }
-        await this._finishWithFinal(thread, run, '模型反复尝试重复已完成的步骤，已停止继续调用工具。');
-        return;
+        duplicateRetries += 1;
+        if (prior.status === 'success' && prior.name === 'Read' && !wantsMutation) {
+          // The cleanest continuation for a finished read-only lookup is a short instruction
+          // carried by the tool message itself. We do not add another user message here.
+          reminder = null;
+          lastToolHint = 'Read 已成功，结果就是上面给出的真实文件内容。请直接用中文回答用户的问题，不要再调用 Read 或任何其他工具。';
+        } else if (prior.status === 'success' && prior.name === 'Read' && wantsMutation) {
+          reminder = '你刚才重复了已经成功的 Read，系统没有执行它。文件还没有被修改；请调用 Edit 或 Write 完成用户任务，不要再调用 Read。';
+          lastToolHint = null;
+        } else if (prior.status === 'denied') {
+          reminder = `用户已经拒绝了 ${prior.name}，不要再次请求它。请简短说明这一步没有执行，或提出替代方案。`;
+          lastToolHint = null;
+        } else if (prior.status === 'blocked') {
+          reminder = `${prior.name} 已经被安全策略拦截，不要再次尝试相同操作。请换一种允许的做法，或向用户说明。`;
+          lastToolHint = null;
+        } else {
+          reminder = `你刚才重复了已经成功的 ${prior.name}，系统没有执行它。不要重复这个操作；如果任务已完成就直接回答，否则调用下一步需要的其他工具。`;
+          lastToolHint = null;
+        }
+        this.store.save();
+        continue;
       }
 
       const failedSame = steps.filter((s) => s.status === 'error' && callSignature(s.name, s.args) === sig);
@@ -512,33 +592,91 @@ export class AgentService {
         return;
       }
 
-      let prepared;
+      let prepared = null;
+      let prepError = null;
       try {
         prepared = await this.tools.prepare(call.name, call.args, { mode: thread.mode, thread });
       } catch (error) {
-        if (error instanceof ToolInputError || error instanceof ToolBlockedError) {
-          const blocked = error instanceof ToolBlockedError;
+        prepError = error;
+      }
+
+      if (!prepared
+        && prepError instanceof ToolInputError
+        && ['Edit', 'Delete', 'Write'].includes(call.name)
+        && /请先调用 Read|请重新调用 Read/.test(prepError.message)) {
+        const autoKey = `${call.name}:${String(call.args.file_path ?? '').toLowerCase()}`;
+        if (!autoReadTried.has(autoKey)) {
+          autoReadTried.add(autoKey);
+          const autoStep = await this._autoReadForModify(thread, run, call.args.file_path);
+          if (run.cancelled) return;
+          if (autoStep) {
+            stepsUsed += 1;
+            duplicateRetries = 0;
+            formatRetries = 0;
+            this.store.save();
+            if (autoStep.status === 'success') {
+              // Re-validate and continue the *same* requested mutation now that the harness
+              // has supplied the real file contents. This avoids asking a 2B model to
+              // reproduce the call after seeing the Read result, where it often gets stuck.
+              try {
+                prepared = await this.tools.prepare(call.name, call.args, { mode: thread.mode, thread });
+                prepError = null;
+              } catch (retryError) {
+                prepError = retryError;
+              }
+            } else {
+              ({ reminder, lastToolHint } = this._nextStepGuidance(autoStep, wantsMutation));
+              continue;
+            }
+          }
+        }
+      }
+      if (run.cancelled) return;
+
+      // Small models often forget replace_all=true even when the user explicitly says
+      // "都/全部". Only when the file really has multiple matches and the task mentions
+      // both the old and new text (plus an all-quantifier) do we fix the flag for them.
+      if (!prepared
+        && prepError instanceof ToolInputError
+        && call.name === 'Edit'
+        && call.args.replace_all !== true
+        && /出现了 \d+ 次[\s\S]*replace_all/.test(prepError.message)
+        && taskRequestsReplaceAll(userEvent.content, call.args.old_string, call.args.new_string)) {
+        call = { name: 'Edit', args: { ...call.args, replace_all: true } };
+        sig = callSignature(call.name, call.args);
+        try {
+          prepared = await this.tools.prepare(call.name, call.args, { mode: thread.mode, thread });
+          prepError = null;
+          this._addNotice(thread, run, 'info', '任务要求替换全部匹配项，已将 Edit 的 replace_all 自动设为 true。');
+        } catch (retryError) {
+          prepError = retryError;
+        }
+      }
+      if (run.cancelled) return;
+
+      if (!prepared) {
+        if (prepError instanceof ToolInputError || prepError instanceof ToolBlockedError) {
+          const blocked = prepError instanceof ToolBlockedError;
           const step = this._addStep(thread, run, call, blocked ? 'blocked' : 'error', {
             requiresApproval: false,
-            summary: oneLine(error.message, 110),
-            error: error.message,
+            summary: oneLine(prepError.message, 110),
+            error: prepError.message,
           });
           step.finishedAt = nowIso();
           step.result = {
             ok: false,
-            summary: error.message,
-            modelContent: JSON.stringify({ ok: false, blocked: blocked || undefined, error: error.message }),
+            summary: prepError.message,
+            modelContent: JSON.stringify({ ok: false, blocked: blocked || undefined, error: prepError.message }),
           };
           stepsUsed += 1;
           duplicateRetries = 0;
           formatRetries = 0;
           this.store.save();
-          reminder = this._reminderAfterStep(step, wantsMutation);
+          ({ reminder, lastToolHint } = this._nextStepGuidance(step, wantsMutation));
           continue;
         }
-        throw error;
+        throw prepError;
       }
-      if (run.cancelled) return;
 
       const canonicalCall = { name: prepared.name, args: prepared.args };
       const step = this._addStep(thread, run, canonicalCall, prepared.requiresApproval ? 'awaiting_approval' : 'running', {
@@ -571,7 +709,7 @@ export class AgentService {
           stepsUsed += 1;
           duplicateRetries = 0;
           this.store.save();
-          reminder = this._reminderAfterStep(step, wantsMutation);
+          ({ reminder, lastToolHint } = this._nextStepGuidance(step, wantsMutation));
           continue;
         }
       }
@@ -608,22 +746,152 @@ export class AgentService {
       stepsUsed += 1;
       duplicateRetries = 0;
       formatRetries = 0;
+      autoReadTried.clear();
       this.store.save();
 
-      reminder = continuationReminder({
-        extra: exec.ok ? '' : (exec.blocked
-          ? `这一步被安全策略拦截，没有执行：${truncate(exec.summary || '', 300)}。不要尝试绕过它。`
-          : `上一步没有成功（${truncate(exec.summary || '', 300)}）。请读懂错误后修正，不要原样重试。`),
-        includeEditHint: wantsMutation && (step.name === 'Read' || step.name === 'Edit'),
-        readOnly: !wantsMutation,
-        lastStep: step,
-      });
+      if (exec.ok && ['Write', 'Edit', 'Delete'].includes(step.name)) {
+        await this._finishAfterMutation(thread, run, userEvent, this._turnSteps(thread, run.turnId));
+        return;
+      }
+      if (exec.ok && step.name === 'LoadSkill' && !wantsMutation) {
+        const allSteps = this._turnSteps(thread, run.turnId);
+        const skill = this.skills.get(prepared.args.name);
+        if (skill) {
+          await this._finishWithLoadedSkill(thread, run, userEvent, allSteps, skill);
+          return;
+        }
+      }
+
+      ({ reminder, lastToolHint } = this._nextStepGuidance(step, wantsMutation));
     }
+  }
+
+  async _finishWithLoadedSkill(thread, run, userEvent, steps, skill) {
+    const settings = this.getSettings();
+    let finalText = null;
+    try {
+      // Start from a clean user turn with the loaded Skill in the system prompt. This 2B
+      // model tends to keep calling LoadSkill when shown the raw tool-role transcript.
+      const messages = buildLoadedSkillMessages({
+        workspace: settings.workspace,
+        mode: thread.mode,
+        skills: this.skills.list(),
+        task: userEvent.content,
+        steps,
+        skill,
+      });
+      const result = await this._chat(thread, run, messages, {
+        temperature: Math.min(Number(settings.temperature) || 0, 0.05),
+        maxTokens: Math.min(Math.max(Number(settings.maxOutputTokens) || 650, 160), 500),
+      });
+      if (run.cancelled) return;
+      const parsed = parseModelOutput(result.text);
+      // This call is a final-answer-only call: any tool-call markup the small model
+      // still emits is ignored, never executed. If it wrote an answer after the markup,
+      // keep only that tail so the asked-for output format stays clean.
+      const tailAfterCall = result.text.replace(/^[\s\S]*<\/(?:tool_call|tool_use)>/i, '').trim();
+      const candidate = tailAfterCall || parsed.text.trim();
+      if (candidate && !isSuspiciousFinal(candidate)) {
+        finalText = truncate(candidate, 3000);
+      }
+    } catch (error) {
+      if (run.cancelled || error?.name === 'AbortError') return;
+    }
+    if (run.cancelled) return;
+    if (!finalText) finalText = finalFallbackFromSteps({ task: userEvent.content, steps });
+    this._completeRun(thread, run, finalText);
+  }
+
+  async _finishAfterMutation(thread, run, userEvent, steps) {
+    // A successful file change ends the turn. We give the model one chance to phrase a
+    // short reply, but we never execute another tool call after a mutation: this 2B
+    // checkpoint tends to "undo" an edit or loop when shown a succeeded Write/Edit.
+    const settings = this.getSettings();
+    let finalText = null;
+    try {
+      const messages = buildAgentMessages({
+        thread,
+        workspace: settings.workspace,
+        mode: thread.mode,
+        skills: this.skills.list(),
+        reminder: '修改已成功保存。请直接告诉用户修改结果，不要再调用工具。',
+        lastToolHint: null,
+        compact: false,
+      });
+      const result = await this._chat(thread, run, messages, {
+        temperature: Math.min(Number(settings.temperature) || 0, 0.05),
+        maxTokens: Math.min(Math.max(Number(settings.maxOutputTokens) || 650, 160), 320),
+      });
+      if (run.cancelled) return;
+      const parsed = parseModelOutput(result.text);
+      const candidate = parsed.text.trim();
+      if (parsed.calls.length === 0 && !parsed.malformed && candidate && !isSuspiciousFinal(candidate)) {
+        finalText = truncate(candidate, 2500);
+      }
+    } catch (error) {
+      if (run.cancelled || error?.name === 'AbortError') return;
+      // The file operation already succeeded and is saved; do not turn a follow-up
+      // model failure into a misleading "task failed" message.
+    }
+    if (run.cancelled) return;
+    if (!finalText) finalText = finalFallbackFromSteps({ task: userEvent.content, steps });
+    this._completeRun(thread, run, finalText);
+  }
+
+  async _autoReadForModify(thread, run, rawPath) {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) return null;
+    let prepared;
+    try {
+      prepared = await this.tools.prepare('Read', { file_path: rawPath, offset: 1, limit: 120 }, { mode: thread.mode, thread });
+    } catch {
+      return null;
+    }
+    if (run.cancelled) return null;
+    const step = this._addStep(thread, run, { name: 'Read', args: prepared.args }, 'running', {
+      requiresApproval: false,
+      summary: prepared.summary,
+      preview: null,
+    });
+    step.auto = true;
+    step.startedAt = nowIso();
+    this.store.save();
+    let exec;
+    try {
+      exec = await this.tools.execute(prepared, {
+        mode: thread.mode,
+        thread,
+        workspace: this.getSettings().workspace,
+        signal: run.abort.signal,
+      });
+    } catch (error) {
+      if (run.cancelled || error?.name === 'AbortError') return null;
+      exec = {
+        ok: false,
+        summary: `自动读取失败：${error.message}`,
+        modelContent: JSON.stringify({ ok: false, error: error.message }),
+      };
+    }
+    if (run.cancelled) return null;
+    step.finishedAt = nowIso();
+    step.result = {
+      ok: !!exec.ok,
+      summary: exec.summary || (exec.ok ? '已完成' : '执行失败'),
+      modelContent: exec.modelContent ?? JSON.stringify({ ok: !!exec.ok }),
+    };
+    if (exec.blocked) step.status = 'blocked';
+    else step.status = exec.ok ? 'success' : 'error';
+    step.error = exec.ok ? null : (exec.summary || '执行失败');
+    if (exec.ok) {
+      this._addNotice(thread, run, 'info', `已自动读取 ${prepared.args.file_path}，供修改前检查。`);
+    }
+    this.store.save();
+    return step;
   }
 
   decideApproval(threadId, stepId, approved, reason = '') {
     const thread = this.getThreadOrThrow(threadId);
     const run = this.active.get(threadId);
+    if (run?.cancelled) throw new AgentError('任务正在停止，不能再确认这个操作。', 409, 'cancelled');
     if (!run || !run.pendingStepId || run.pendingStepId !== stepId) {
       throw new AgentError('这个操作已经不在等待确认，可能已被处理或取消。', 409, 'no_pending_approval');
     }

@@ -1,5 +1,9 @@
 node_modules/
 data/
 test/.tmp/
+build/
+dist/
+desktop/**/bin/
+desktop/**/obj/
 .DS_Store
 Thumbs.db

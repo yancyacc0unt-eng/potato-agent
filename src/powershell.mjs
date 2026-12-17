@@ -82,6 +82,9 @@ export function evaluatePowerShellInspection(command, inspection) {
   if (/\breg(?:\.exe)?\s+delete\s+[^\r\n]*(?:hklm|hkey_local_machine)\\(?:system|sam|security|software\\microsoft\\windows)\b/i.test(compact)) {
     return { allowed: false, blocked: true, syntaxError: false, reason: '不允许修改 Windows 关键注册表配置。' };
   }
+  if (/\b(?:format(?:\.com)?\s+[a-z]:|diskpart(?:\.exe)?\b|bcdedit(?:\.exe)?\b)/i.test(compact)) {
+    return { allowed: false, blocked: true, syntaxError: false, reason: '命令涉及格式化磁盘或修改启动/分区配置，已被硬安全阀拦截。' };
+  }
   if (/\b(?:set|add)-mppreference\b[^\r\n]*(?:disable|exclusion)/i.test(compact)) {
     return { allowed: false, blocked: true, syntaxError: false, reason: '不允许关闭或绕过 Microsoft Defender 防护。' };
   }

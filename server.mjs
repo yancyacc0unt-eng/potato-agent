@@ -14,6 +14,8 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 
 const runtime = await createRuntime({
   rootDir: PROJECT_ROOT,
+  dataDir: process.env.POTATO_DATA_DIR || null,
+  workspaceDir: process.env.POTATO_WORKSPACE_DIR || null,
   port,
   host,
 });

@@ -282,7 +282,7 @@ potato-agent/
 ├─ workspace/                 # 默认工作区（notes.txt、README.md 演示文件）
 ├─ examples/skills/           # 可导入的示例 Skill
 ├─ test/
-│  ├─ unit/                   # 32 项单元/集成测试（假 LM Studio + 真 PowerShell 安全沙盒）
+│  ├─ unit/                   # 33 项单元/集成测试（假 LM Studio + 真 PowerShell 安全沙盒）
 │  └─ live-smoke.mjs          # 对真实 LM Studio 的 6 个端到端场景
 └─ docs/                      # 截图与测试报告
 ```
@@ -292,7 +292,7 @@ potato-agent/
 ## 测试
 
 ```powershell
-# 32 项：协议解析、路径与工具安全、真实 PowerShell 防护、Skills、Agent/HTTP 审批流程（使用假 LM Studio）
+# 33 项：协议解析、路径与工具安全、真实 PowerShell 防护、Skills、Agent/HTTP 审批与重启恢复（使用假 LM Studio）
 npm test
 
 # 6 个真实 LM Studio 场景；使用临时工作区，不会动你的 workspace/ 和 data/

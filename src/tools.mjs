@@ -319,24 +319,11 @@ export class ToolService {
       if (!old.ok) throw new ToolInputError(old.error);
       ensureFreshRead(thread, target, old.hash);
 
-      let rawText = old.text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-      let oldString = args.old_string.replace(/\r\n/g, '\n');
-      let newString = args.new_string.replace(/\r\n/g, '\n');
-      let count = rawText.split(oldString).length - 1;
-      let usedCrlf = false;
-      if (count === 0) {
-        const rawOld = old.text;
-        const rawOldString = args.old_string.replace(/\r?\n/g, '\r\n');
-        const rawNewString = args.new_string.replace(/\r?\n/g, '\r\n');
-        const crlfCount = rawOld.split(rawOldString).length - 1;
-        if (crlfCount > 0) {
-          rawText = rawOld;
-          oldString = rawOldString;
-          newString = rawNewString;
-          count = crlfCount;
-          usedCrlf = true;
-        }
-      }
+      const hadCrlf = old.text.includes('\r\n');
+      const rawText = old.text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+      const oldString = args.old_string.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+      const newString = args.new_string.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+      const count = rawText.split(oldString).length - 1;
       if (count === 0) {
         throw new ToolInputError('old_string 在文件中找不到。请从 Read 结果中逐字复制要替换的文字，不要加入行号，也不要把没变的文字包含进去。');
       }
@@ -344,8 +331,9 @@ export class ToolService {
       if (count > 1 && !replaceAll) {
         throw new ToolInputError(`old_string 在文件中出现了 ${count} 次。请提供包含前后文的更具体片段，只替换一处；如果要全部替换，请加上 "replace_all":true。`);
       }
-      const newRaw = replaceAll ? rawText.split(oldString).join(newString) : rawText.replace(oldString, newString);
-      const newView = newRaw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+      const replacedNormalized = replaceAll ? rawText.split(oldString).join(newString) : rawText.replace(oldString, newString);
+      const newRaw = hadCrlf ? replacedNormalized.replace(/\n/g, '\r\n') : replacedNormalized;
+      const newView = replacedNormalized;
       const diff = buildDiff(old.viewText, newView, { maxLines: 400, context: 2 });
       diff.lines = diff.lines.map(jsonPreviewLine);
       const summary = `编辑 ${target.rel} · 替换 ${count} 处`;
@@ -361,7 +349,7 @@ export class ToolService {
           summary,
           diff,
         },
-        data: { target, baseHash: old.hash, newRaw, count, usedCrlf, replaceAll },
+        data: { target, baseHash: old.hash, newRaw, count, replaceAll },
       };
     }
 
