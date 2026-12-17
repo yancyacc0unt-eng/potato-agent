@@ -1,0 +1,15 @@
+{
+  "name": "potato-agent",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A local, permission-aware agent built for small models served by LM Studio.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/unit",
+    "test:live": "node test/live-smoke.mjs"
+  }
+}

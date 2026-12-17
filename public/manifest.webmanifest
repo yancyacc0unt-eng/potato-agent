@@ -1,0 +1,12 @@
+{
+  "name": "Potato Agent",
+  "short_name": "Potato",
+  "description": "为 LM Studio 本地小模型准备的、有清晰权限边界的 Agent 工作台。",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f3eee3",
+  "theme_color": "#1d2b23",
+  "icons": [
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
