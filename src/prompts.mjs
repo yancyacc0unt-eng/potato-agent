@@ -155,11 +155,22 @@ export function buildAgentMessages({ thread, workspace, mode, skills, reminder =
   return messages;
 }
 
-export function continuationReminder({ extra = '', includeEditHint = false, lastStep = null } = {}) {
+export function taskWantsMutation(text) {
+  const s = String(text ?? '');
+  // A small heuristic used only for prompt emphasis. Permissions are enforced by the server,
+  // never by this guess. When the wording is unclear we bias toward a read-only reminder.
+  if (/(?:不要|别|无需|不用|不必|禁止|勿|只读|仅读|只查看|只看看)\s*(?:修改|改动|编辑|改|写|写入|创建|删除|删掉|替换|覆盖|动)/.test(s)) return false;
+  return /(?:修改|改动|编辑|改成|改为|换成|换为|换掉|替换|写入|写进|覆盖|创建|新建|新增|添加|删除|删掉|移除|保存|重命名|改名|更新|修复|整理成|编写|写(?:一|两|几|个|份|段|行|下))/.test(s);
+}
+
+export function continuationReminder({ extra = '', includeEditHint = false, readOnly = false, lastStep = null } = {}) {
   const lines = [];
   if (extra) lines.push(extra);
   if (lastStep && lastStep.status === 'success') {
     lines.push(`上一步 ${lastStep.name} 已经成功，不要再次调用同一个操作。`);
+  }
+  if (readOnly) {
+    lines.push('当前用户任务不需要修改文件。不要调用 Edit、Write、Delete；如果信息已经足够，直接用中文回答用户。');
   }
   lines.push('继续上面的用户任务：如果已经完成，直接用中文简短回答，不要调用工具；如果还没完成，只输出一个下一步的 <tool_call>。');
   lines.push('不要重复已经成功的步骤，不要自己输出工具结果或编造结果。');

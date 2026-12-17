@@ -14,6 +14,7 @@ import {
   finalFallbackFromSteps,
   isSuspiciousFinal,
   titleFromTask,
+  taskWantsMutation,
 } from './prompts.mjs';
 import { chatCompletion, LMStudioError } from './lmstudio.mjs';
 
@@ -300,7 +301,7 @@ export class AgentService {
     };
   }
 
-  async _chat(thread, run, messages, { maxTokens, temperature }) {
+  async _chat(thread, run, messages, { maxTokens, temperature } = {}) {
     const settings = this.getSettings();
     const result = await chatCompletion({
       baseUrl: settings.baseUrl,
@@ -356,14 +357,15 @@ export class AgentService {
     this._completeRun(thread, run, finalText);
   }
 
-  _reminderAfterStep(step) {
+  _reminderAfterStep(step, wantsMutation = true) {
     let extra = '';
     if (step.status === 'blocked') extra = `上一步被安全策略拦截，没有执行：${step.result?.summary || step.error || ''}。不要尝试绕过安全策略。`;
     else if (step.status === 'error') extra = `上一步没有成功，工具返回了错误：${truncate(step.result?.summary || step.error || '', 300)}。请读懂错误后修正，不要原样重试。`;
     else if (step.status === 'denied') extra = '用户拒绝了这个操作，它没有执行。不要重复它，请说明未执行或提出替代方案。';
     return continuationReminder({
       extra,
-      includeEditHint: step.name === 'Read' || step.name === 'Edit',
+      includeEditHint: wantsMutation && (step.name === 'Read' || step.name === 'Edit'),
+      readOnly: !wantsMutation,
       lastStep: step,
     });
   }
@@ -371,6 +373,7 @@ export class AgentService {
   async _runTurn(thread, run) {
     const userEvent = [...thread.events].reverse().find((e) => e.type === 'user' && e.turnId === run.turnId);
     if (!userEvent) throw new Error('内部错误：找不到本轮用户消息。');
+    const wantsMutation = taskWantsMutation(userEvent.content);
     let stepsUsed = 0;
     let reminder = null;
     let formatRetries = 0;
@@ -434,6 +437,7 @@ export class AgentService {
           if (formatRetries <= 3) {
             reminder = continuationReminder({
               extra: `上一条回复的工具调用格式无效，系统没有执行：${truncate(parsed.errors.join('；'), 260)}。请只输出一个合法的 <tool_call>{"name":"工具名","arguments":{...}}</tool_call>，或直接给最终答复。`,
+              readOnly: !wantsMutation,
             });
             continue;
           }
@@ -444,7 +448,7 @@ export class AgentService {
         if (!candidate) {
           formatRetries += 1;
           if (formatRetries <= 3) {
-            reminder = continuationReminder({ extra: '你刚才没有输出任何内容。请根据任务继续：只输出一个下一步的 <tool_call>，或直接给出中文最终答复。' });
+            reminder = continuationReminder({ extra: '你刚才没有输出任何内容。请根据任务继续：只输出一个下一步的 <tool_call>，或直接给出中文最终答复。', readOnly: !wantsMutation });
             continue;
           }
           await this._finishWithFinal(thread, run, '模型没有返回可解析的文本。');
@@ -463,7 +467,7 @@ export class AgentService {
       if (normalizeError) {
         formatRetries += 1;
         if (formatRetries <= 3) {
-          reminder = continuationReminder({ extra: `上一条工具调用没有执行：${normalizeError}\n请只使用可用的工具名和正确的 JSON 参数，一次只调用一个工具。` });
+          reminder = continuationReminder({ extra: `上一条工具调用没有执行：${normalizeError}\n请只使用可用的工具名和正确的 JSON 参数，一次只调用一个工具。`, readOnly: !wantsMutation });
           continue;
         }
         await this._finishWithFinal(thread, run, '模型多次调用不存在的工具。');
@@ -491,12 +495,20 @@ export class AgentService {
           this._addNotice(thread, run, 'info', `已拦下重复调用 ${call.name}（未重复执行）`);
           reminder = continuationReminder({
             extra: `${multiCallNote}${multiCallNote ? '\n' : ''}系统没有执行你刚才的重复调用：${call.name} ${oneLine(safeJson(call.args, 0), 120)} ${stateText}。不要重复该操作。`,
-            includeEditHint: call.name === 'Read' || call.name === 'Edit',
+            includeEditHint: wantsMutation && (call.name === 'Read' || call.name === 'Edit'),
+            readOnly: !wantsMutation,
           });
           this.store.save();
           continue;
         }
         await this._finishWithFinal(thread, run, '模型反复尝试重复已完成的步骤，已停止继续调用工具。');
+        return;
+      }
+
+      const failedSame = steps.filter((s) => s.status === 'error' && callSignature(s.name, s.args) === sig);
+      if (failedSame.length >= 2) {
+        this._addNotice(thread, run, 'warn', `模型重复提交了同一个失败的 ${call.name} 调用，已停止继续尝试。`);
+        await this._finishWithFinal(thread, run, null);
         return;
       }
 
@@ -521,7 +533,7 @@ export class AgentService {
           duplicateRetries = 0;
           formatRetries = 0;
           this.store.save();
-          reminder = this._reminderAfterStep(step);
+          reminder = this._reminderAfterStep(step, wantsMutation);
           continue;
         }
         throw error;
@@ -559,7 +571,7 @@ export class AgentService {
           stepsUsed += 1;
           duplicateRetries = 0;
           this.store.save();
-          reminder = this._reminderAfterStep(step);
+          reminder = this._reminderAfterStep(step, wantsMutation);
           continue;
         }
       }
@@ -602,7 +614,8 @@ export class AgentService {
         extra: exec.ok ? '' : (exec.blocked
           ? `这一步被安全策略拦截，没有执行：${truncate(exec.summary || '', 300)}。不要尝试绕过它。`
           : `上一步没有成功（${truncate(exec.summary || '', 300)}）。请读懂错误后修正，不要原样重试。`),
-        includeEditHint: step.name === 'Read' || step.name === 'Edit',
+        includeEditHint: wantsMutation && (step.name === 'Read' || step.name === 'Edit'),
+        readOnly: !wantsMutation,
         lastStep: step,
       });
     }
