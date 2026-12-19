@@ -114,7 +114,7 @@ export async function createRuntime({
       skills: skills.summaries(),
       threads: agent.listSummaries(),
       lm: await lmStatus(),
-      limits: { maxSkillContent: 30000, maxSkills: 50, maxSteps: 24, maxMessage: 8000 },
+      limits: { maxSkillContent: 30000, maxSkills: 50, maxSteps: 256, maxMessage: 8000 },
     };
   }
 

@@ -30,7 +30,9 @@ test('HTTP security: token protection, CSP and bootstrap model discovery', async
   t.after(() => h.close());
   const page = await fetch(h.url + '/');
   assert.equal(page.status, 200);
-  assert.match(await page.text(), /<meta name="potato-token" content="unit-test-token">/);
+  const html = await page.text();
+  assert.match(html, /<meta name="potato-token" content="unit-test-token">/);
+  assert.match(html, /id="setting-max-steps" type="number" min="1" max="256"/);
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/);
   assert.equal((await h.api('/api/bootstrap', { auth: false })).status, 401);
   const boot = await h.api('/api/bootstrap');
@@ -39,6 +41,7 @@ test('HTTP security: token protection, CSP and bootstrap model discovery', async
   assert.equal(boot.data.lm.models[0].key, 'fake-model');
   assert.equal(boot.data.lm.models[0].loaded, true);
   assert.equal(boot.data.settings.model, 'fake-model');
+  assert.equal(boot.data.limits.maxSteps, 256);
   assert.equal(boot.data.modes.length, 3);
   assert.equal((await h.api('/api/nope')).status, 404);
 });
