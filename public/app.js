@@ -1180,8 +1180,8 @@
     if (!baseUrl) { showToast('请填写 LM Studio 地址。', 'error'); return; }
     if (!model) { showToast('请选择一个模型，或先点击“刷新模型列表”。', 'error'); return; }
     if (!workspace) { showToast('请填写工作区目录。', 'error'); return; }
-    if (!Number.isInteger(maxOutputTokens) || maxOutputTokens < 64 || maxOutputTokens > 2048) { showToast('最大回答 tokens 必须是 64–2048 的整数。', 'error'); return; }
-    if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 24) { showToast('单轮最多工具步数必须是 1–24 的整数。', 'error'); return; }
+    if (!Number.isInteger(maxOutputTokens) || maxOutputTokens < 64 || maxOutputTokens > 8192) { showToast('最大回答 tokens 必须是 64–8192 的整数。', 'error'); return; }
+    if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 256) { showToast('单轮最多工具步数必须是 1–256 的整数。', 'error'); return; }
     btn.disabled = true;
     const oldText = btn.textContent;
     btn.textContent = '保存中…';
