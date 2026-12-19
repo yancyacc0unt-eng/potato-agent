@@ -89,11 +89,9 @@ export async function listModels(baseUrl, { timeoutMs = 5000 } = {}) {
   return models;
 }
 
-export async function chatCompletion({ baseUrl, model, messages, temperature = 0.1, maxTokens = 650, signal, timeoutMs = 180000 }) {
+export async function chatCompletion({ baseUrl, model, messages, temperature = 0.1, maxTokens = 650, signal }) {
   const base = normalizeBaseUrl(baseUrl);
   if (!model) throw new LMStudioError('还没有选择模型。请在设置中选择一个已加载的 LM Studio 模型。', { code: 'no_model' });
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  const combined = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
   let res;
   let rawText;
   try {
@@ -107,14 +105,11 @@ export async function chatCompletion({ baseUrl, model, messages, temperature = 0
         max_tokens: maxTokens,
         stream: false,
       }),
-      signal: combined,
+      signal,
     });
     rawText = await res.text();
   } catch (error) {
     if (signal?.aborted) throw error;
-    if (error?.name === 'TimeoutError') {
-      throw new LMStudioError(`LM Studio 在 ${Math.round(timeoutMs / 1000)} 秒内没有响应。模型可能仍在思考，或者上下文过长。`, { code: 'timeout' });
-    }
     if (error?.name === 'AbortError') throw error;
     throw new LMStudioError(`无法连接 LM Studio（${base}）。请确认本地服务器正在运行，并在设置中检查地址。`, { code: 'unreachable', details: error?.cause?.code || error?.message });
   }
