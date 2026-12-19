@@ -1,65 +1,70 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { chatCompletion } from '../../src/lmstudio.mjs';
 
-test('chat completion does not impose a response timeout', async () => {
-  const originalFetch = globalThis.fetch;
-  let requestOptions;
-  globalThis.fetch = async (_url, options) => {
-    requestOptions = options;
-    return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    });
-  };
+async function withServer(handler, run) {
+  const server = http.createServer(handler);
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
   try {
+    await run(`http://127.0.0.1:${server.address().port}`);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+function sendCompletion(res, text) {
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ choices: [{ message: { content: text } }] }));
+}
+
+test('chat completion waits for a delayed response without imposing a timeout', async () => {
+  await withServer((_req, res) => {
+    setTimeout(() => sendCompletion(res, 'ok'), 8000);
+  }, async (baseUrl) => {
     const result = await chatCompletion({
-      baseUrl: 'http://127.0.0.1:1234',
+      baseUrl,
       model: 'test-model',
       messages: [{ role: 'user', content: 'test' }],
     });
     assert.equal(result.text, 'ok');
-    assert.equal(requestOptions.signal, undefined);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 test('chat completion retries once when the inference connection drops', async () => {
-  const originalFetch = globalThis.fetch;
   let calls = 0;
-  globalThis.fetch = async () => {
+  await withServer((req, res) => {
     calls += 1;
-    if (calls === 1) throw new TypeError('socket disconnected');
-    return new Response(JSON.stringify({ choices: [{ message: { content: 'recovered' } }] }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
+    req.resume();
+    req.once('end', () => {
+      if (calls === 1) res.destroy();
+      else sendCompletion(res, 'recovered');
     });
-  };
-  try {
+  }, async (baseUrl) => {
     const result = await chatCompletion({
-      baseUrl: 'http://127.0.0.1:1234',
+      baseUrl,
       model: 'test-model',
       messages: [{ role: 'user', content: 'test' }],
     });
     assert.equal(result.text, 'recovered');
     assert.equal(calls, 2);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 test('chat completion reports an interrupted inference request after one retry', async () => {
-  const originalFetch = globalThis.fetch;
   let calls = 0;
-  globalThis.fetch = async () => {
+  await withServer((req, res) => {
     calls += 1;
-    throw new TypeError('socket disconnected');
-  };
-  try {
+    req.resume();
+    req.once('end', () => res.destroy());
+  }, async (baseUrl) => {
     await assert.rejects(
       chatCompletion({
-        baseUrl: 'http://127.0.0.1:1234',
+        baseUrl,
         model: 'test-model',
         messages: [{ role: 'user', content: 'test' }],
       }),
@@ -71,31 +76,31 @@ test('chat completion reports an interrupted inference request after one retry',
       },
     );
     assert.equal(calls, 2);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 test('chat completion does not retry an intentional cancellation', async () => {
-  const originalFetch = globalThis.fetch;
   const controller = new AbortController();
   let calls = 0;
-  globalThis.fetch = async () => {
+  let markReceived;
+  const received = new Promise((resolve) => { markReceived = resolve; });
+  await withServer((req) => {
     calls += 1;
-    throw new DOMException('The operation was aborted', 'AbortError');
-  };
-  try {
+    req.resume();
+    req.once('end', markReceived);
+  }, async (baseUrl) => {
+    const request = chatCompletion({
+      baseUrl,
+      model: 'test-model',
+      messages: [{ role: 'user', content: 'test' }],
+      signal: controller.signal,
+    });
+    await received;
+    controller.abort();
     await assert.rejects(
-      chatCompletion({
-        baseUrl: 'http://127.0.0.1:1234',
-        model: 'test-model',
-        messages: [{ role: 'user', content: 'test' }],
-        signal: controller.signal,
-      }),
+      request,
       { name: 'AbortError' },
     );
     assert.equal(calls, 1);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });

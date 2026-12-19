@@ -1,3 +1,6 @@
+import http from 'node:http';
+import https from 'node:https';
+
 export class LMStudioError extends Error {
   constructor(message, { status = null, code = 'lm_error', details = null } = {}) {
     super(message);
@@ -39,6 +42,35 @@ function errorMessageFromBody(body, status) {
   }
   if (typeof body === 'string' && body.trim()) return body.trim().slice(0, 500);
   return `HTTP ${status}`;
+}
+
+function postJson(url, body, { headers, signal }) {
+  const target = new URL(url);
+  const transport = target.protocol === 'https:' ? https : http;
+  return new Promise((resolve, reject) => {
+    const request = transport.request(target, {
+      method: 'POST',
+      headers: { ...headers, 'content-length': Buffer.byteLength(body) },
+      signal,
+    }, (response) => {
+      const chunks = [];
+      response.on('data', (chunk) => chunks.push(chunk));
+      response.once('end', () => {
+        resolve({
+          ok: response.statusCode >= 200 && response.statusCode < 300,
+          status: response.statusCode ?? 0,
+          text: Buffer.concat(chunks).toString('utf8'),
+        });
+      });
+      response.once('aborted', () => reject(new Error('LM Studio closed the response before it was complete.')));
+      response.once('error', reject);
+      response.once('close', () => {
+        if (!response.complete) reject(new Error('LM Studio closed the response before it was complete.'));
+      });
+    });
+    request.once('error', reject);
+    request.end(body);
+  });
 }
 
 export async function listModels(baseUrl, { timeoutMs = 5000 } = {}) {
@@ -92,24 +124,22 @@ export async function listModels(baseUrl, { timeoutMs = 5000 } = {}) {
 export async function chatCompletion({ baseUrl, model, messages, temperature = 0.1, maxTokens = 650, signal }) {
   const base = normalizeBaseUrl(baseUrl);
   if (!model) throw new LMStudioError('还没有选择模型。请在设置中选择一个已加载的 LM Studio 模型。', { code: 'no_model' });
+  const requestBody = JSON.stringify({
+    model,
+    messages,
+    temperature,
+    max_tokens: maxTokens,
+    stream: false,
+  });
+  const headers = authHeaders({ 'content-type': 'application/json', accept: 'application/json' });
   let res;
   let rawText;
   let requestError;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      res = await fetch(`${base}/v1/chat/completions`, {
-        method: 'POST',
-        headers: authHeaders({ 'content-type': 'application/json', accept: 'application/json' }),
-        body: JSON.stringify({
-          model,
-          messages,
-          temperature,
-          max_tokens: maxTokens,
-          stream: false,
-        }),
-        signal,
-      });
-      rawText = await res.text();
+      const response = await postJson(`${base}/v1/chat/completions`, requestBody, { headers, signal });
+      res = response;
+      rawText = response.text;
       requestError = null;
       break;
     } catch (error) {
