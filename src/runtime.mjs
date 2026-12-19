@@ -114,7 +114,7 @@ export async function createRuntime({
       skills: skills.summaries(),
       threads: agent.listSummaries(),
       lm: await lmStatus(),
-      limits: { maxSkillContent: 30000, maxSkills: 50, maxSteps: 24, maxMessage: 8000 },
+      limits: { maxSkillContent: 30000, maxSkills: 50, maxSteps: 256, maxMessage: 8000 },
     };
   }
 
@@ -153,7 +153,7 @@ export async function createRuntime({
     }
     if (patch.maxSteps !== undefined) {
       const value = Number(patch.maxSteps);
-      integerInRange(value, '单轮最多工具步数', 1, 24);
+      integerInRange(value, '单轮最多工具步数', 1, 256);
       next.maxSteps = value;
     }
     if (workspaceChanged) {
