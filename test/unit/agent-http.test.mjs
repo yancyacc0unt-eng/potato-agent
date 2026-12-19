@@ -259,7 +259,7 @@ test('Skills API and settings API work and settings cannot be changed during a p
   const updated = await h.api(`/api/skills/${created.data.skill.id}`, { method: 'PUT', body: { name: '总结助手', description: '更新说明', content: '更新内容' } });
   assert.equal(updated.status, 200);
   assert.equal(updated.data.skill.description, '更新说明');
-  assert.equal((await h.api('/api/settings', { method: 'PATCH', body: { maxSteps: 99 } })).status, 400);
+  assert.equal((await h.api('/api/settings', { method: 'PATCH', body: { maxSteps: 257 } })).status, 400);
   assert.equal((await h.api('/api/settings', { method: 'PATCH', body: { workspace: path.join(h.root, 'missing') } })).status, 400);
 
   const thread = await createThread(h, 'review');
