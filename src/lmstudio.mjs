@@ -94,24 +94,34 @@ export async function chatCompletion({ baseUrl, model, messages, temperature = 0
   if (!model) throw new LMStudioError('还没有选择模型。请在设置中选择一个已加载的 LM Studio 模型。', { code: 'no_model' });
   let res;
   let rawText;
-  try {
-    res = await fetch(`${base}/v1/chat/completions`, {
-      method: 'POST',
-      headers: authHeaders({ 'content-type': 'application/json', accept: 'application/json' }),
-      body: JSON.stringify({
-        model,
-        messages,
-        temperature,
-        max_tokens: maxTokens,
-        stream: false,
-      }),
-      signal,
+  let requestError;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      res = await fetch(`${base}/v1/chat/completions`, {
+        method: 'POST',
+        headers: authHeaders({ 'content-type': 'application/json', accept: 'application/json' }),
+        body: JSON.stringify({
+          model,
+          messages,
+          temperature,
+          max_tokens: maxTokens,
+          stream: false,
+        }),
+        signal,
+      });
+      rawText = await res.text();
+      requestError = null;
+      break;
+    } catch (error) {
+      if (signal?.aborted || error?.name === 'AbortError') throw error;
+      requestError = error;
+    }
+  }
+  if (requestError) {
+    throw new LMStudioError(`与 LM Studio 的推理请求中断（${base}）。服务可能仍在运行，请稍后重试。`, {
+      code: 'request_interrupted',
+      details: requestError?.cause?.code || requestError?.message,
     });
-    rawText = await res.text();
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    if (error?.name === 'AbortError') throw error;
-    throw new LMStudioError(`无法连接 LM Studio（${base}）。请确认本地服务器正在运行，并在设置中检查地址。`, { code: 'unreachable', details: error?.cause?.code || error?.message });
   }
   let data;
   try { data = JSON.parse(rawText); } catch {
