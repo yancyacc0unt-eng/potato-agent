@@ -1,24 +1,24 @@
 ---
-name: 周报整理
-description: 把零散的工作记录整理成清晰、可交付的周报，突出结果、风险与下周计划
+name: weekly-review
+description: Organize scattered work records into a clear, shareable weekly report that highlights achievements, risks, and plans for the next week
 ---
 
-# 周报整理
+# Weekly Report Preparation
 
-## 何时使用
+## When to Use
 
-当用户给你一堆零散的工作记录、待办或会议笔记，并要求整理成周报时使用。
+Use this skill when a user provides scattered work records, action items, or meeting notes and asks you to organize them into a weekly report.
 
-## 步骤
+## Steps
 
-1. 先通读全部材料；如果缺少关键信息，先列出需要用户补充的点，不要猜测。
-2. 按「本周完成 / 进行中 / 风险与阻塞 / 下周计划」四类归纳。
-3. 每条尽量写成“结果 + 影响”，而不是流水账。没有量化的数据就不要编造数字。
-4. 待办要写清负责人和截止时间；原文没有时写“未指定”。
-5. 最后用三句话以内总结本周最重要的进展。
+1. Read through all the materials first. If key information is missing, list the points the user needs to provide instead of making assumptions.
+2. Organize the report into four categories: Completed This Week / In Progress / Risks and Blockers / Plans for Next Week.
+3. Whenever possible, frame each item as "result + impact" rather than as a chronological log. Do not invent metrics if quantitative data is unavailable.
+4. Include a clear owner and deadline for each action item. If neither is specified in the source, write "Unspecified."
+5. Finish with a summary of the week's most important progress in no more than three sentences.
 
-## 输出格式
+## Output Format
 
-- 用 Markdown 小标题组织四个部分。
-- 每条一行，使用项目符号。
-- 结尾写一个「需要确认」小节，只列出材料中确实存在的未决问题。
+- Organize the four sections with Markdown headings.
+- Write each item on a separate line using bullet points.
+- End with an "Items to Confirm" section that lists only unresolved questions that actually appear in the materials.
