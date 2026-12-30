@@ -156,7 +156,7 @@ function readText(absPath) {
   const stat = fs.statSync(absPath);
   if (stat.size > 1_200_000) return { ok: false, code: 'too_large', error: '文件大于 1.2 MB，Read 无法一次展示。请用 PowerShell 读取其中的片段。' };
   const buf = fs.readFileSync(absPath);
-  if (buf.includes(0)) return { ok: false, code: 'binary', error: '这个文件看起来是二进制文件，不能用 Read 读取。' };
+  if (buf.includes(0)) return { ok: false, code: 'binary', error: '这个文件看起来是二进制文件，不能用 Read 读取。若你却定读取请使用 PowerShell。' };
   let text;
   try {
     text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
