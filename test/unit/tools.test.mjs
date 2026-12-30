@@ -169,6 +169,18 @@ test('Read paginates and ListFiles lists without following symlinks', async (t) 
   }
 });
 
+test('Read accepts valid UTF-8 text containing NUL and still rejects binary data', async (t) => {
+  const { workspace, tools } = makeTools(t);
+  const th = thread();
+  fs.writeFileSync(path.join(workspace, 'text.txt'), Buffer.from('before\0after', 'utf8'));
+  fs.writeFileSync(path.join(workspace, 'binary.dat'), Buffer.from([0xff, 0x00]));
+
+  const read = await call(tools, th, 'Read', { file_path: 'text.txt' }, { workspace });
+  assert.equal(read.exec.ok, true);
+  assert.equal(JSON.parse(read.exec.modelContent).content, 'before\0after');
+  await assert.rejects(tools.prepare('Read', { file_path: 'binary.dat' }, { mode: 'workspace', thread: th }), /二进制文件/);
+});
+
 test('LoadSkill returns full skill content and rejects unknown names', async (t) => {
   const { skills, tools, workspace } = makeTools(t);
   skills.create({ name: '周报助手', description: '把零散记录整理成周报', content: '## 步骤\n1. 归类完成、进行中、阻塞。\n2. 每项不超过两行。' });

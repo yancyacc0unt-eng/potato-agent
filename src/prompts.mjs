@@ -67,7 +67,7 @@ export function buildSystemPrompt({ workspace, mode, skills = [], loadedSkills =
 # 三、可用工具
 
 Read：
-读取 UTF-8 文本文件。
+读取 UTF-8 文本文件。有时会错误地将文本文件识别为二进制文件，导致无法读取。若发生这种情况，请尝试使用 PowerShell 工具。
 参数：{"file_path":"文件路径","offset":1,"limit":120}
 offset 和 limit 可选，limit 最大为 240。
 
