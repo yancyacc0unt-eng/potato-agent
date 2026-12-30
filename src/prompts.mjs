@@ -87,7 +87,7 @@ Delete：
 参数：{"file_path":"文件路径"}
 
 PowerShell：
-在 Windows 中执行非交互 PowerShell 命令。
+在 Windows 中执行非交互 PowerShell 命令，默认目录为当前工作区。
 参数：{"command":"命令","timeout_seconds":30}
 默认超时 30 秒。仅在专用工具无法完成任务时使用。
 
