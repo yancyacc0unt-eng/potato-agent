@@ -16,6 +16,7 @@
     currentThread: null,
     draftMode: 'review',
     toolOverrides: {},
+    modelOverrides: {},
     pendingDecisionStep: null,
     sending: false,
     cancelling: false,
@@ -49,6 +50,7 @@
     xCircle: '<circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/>',
     alert: '<path d="M12 4 3 20h18L12 4Z"/><path d="M12 10v4M12 17.2v.1"/>',
     info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.1"/>',
+    thought: '<path d="M12 3.2a5.7 5.7 0 0 0-3.7 10.1c.7.6 1.1 1.4 1.1 2.2v1.3h5.2v-1.3c0-.8.4-1.6 1.1-2.2A5.7 5.7 0 0 0 12 3.2Z"/><path d="M9.8 19.8h4.4M10.9 22h2.2"/>',
     lock: '<rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8.2 10V7.5a3.8 3.8 0 0 1 7.6 0V10"/>',
     chevron: '<path d="m6 9 6 6 6-6"/>',
     sendArrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
@@ -72,6 +74,13 @@
     denied: '已拒绝',
     blocked: '已拦截',
     cancelled: '已取消',
+  };
+
+  const MODEL_PURPOSE_LABEL = {
+    agent: '任务推理',
+    final: '整理最终答复',
+    skill: 'Skill 作答',
+    mutation: '修改说明',
   };
 
   const MODE_ICON = { review: 'shieldCheck', workspace: 'folderCheck', trusted: 'bolt' };
@@ -156,6 +165,24 @@
     const d = new Date(iso);
     if (!Number.isFinite(d.getTime())) return '';
     return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+
+  function formatDurationMs(ms) {
+    const value = Number(ms);
+    if (!Number.isFinite(value) || value < 0) return '';
+    if (value < 1000) return `${Math.round(value)} 毫秒`;
+    const totalSeconds = value / 1000;
+    if (totalSeconds < 60) return `${totalSeconds.toFixed(totalSeconds < 10 ? 1 : 0)} 秒`;
+    const rounded = Math.round(totalSeconds);
+    const minutes = Math.floor(rounded / 60);
+    const seconds = rounded % 60;
+    return `${minutes} 分 ${seconds} 秒`;
+  }
+
+  function oneLinePreview(text, max = 120) {
+    const s = String(text ?? '').replace(/\s+/g, ' ').trim();
+    if (!s) return '';
+    return s.length > max ? `${s.slice(0, Math.max(0, max - 1))}…` : s;
   }
 
   function baseName(p) {
@@ -375,6 +402,7 @@
     state.currentThread = null;
     state.draftMode = mode;
     state.toolOverrides = {};
+    state.modelOverrides = {};
     state.pendingDecisionStep = null;
     state.timelineKey = '';
     state.forceScroll = true;
@@ -391,6 +419,7 @@
       const res = await api(`/api/threads/${id}`);
       state.currentThread = res.thread;
       state.toolOverrides = {};
+      state.modelOverrides = {};
       state.pendingDecisionStep = null;
       state.timelineKey = '';
       state.forceScroll = true;
@@ -578,6 +607,11 @@
   // Timeline
   // ---------------------------------------------------------------------------
 
+  function timelineRenderKey(thread) {
+    if (!thread) return 'draft';
+    return `${thread.id}|${thread.status}|${thread.pendingStepId || ''}|${JSON.stringify(state.toolOverrides)}|${JSON.stringify(state.modelOverrides)}|${JSON.stringify(state.pendingDecisionStep)}|${JSON.stringify(thread.events)}`;
+  }
+
   function renderTimeline() {
     const thread = state.currentThread;
     const hasEvents = !!(thread && thread.events.length > 0);
@@ -595,7 +629,7 @@
       }
     }
 
-    const key = !thread ? 'draft' : `${thread.id}|${thread.status}|${thread.pendingStepId || ''}|${JSON.stringify(state.toolOverrides)}|${JSON.stringify(state.pendingDecisionStep)}|${JSON.stringify(thread.events)}`;
+    const key = timelineRenderKey(thread);
     if (key === state.timelineKey) {
       if (thread && thread.status === 'running') $('typing-row').hidden = false;
       return;
@@ -635,6 +669,7 @@
       const iconName = ev.level === 'error' ? 'xCircle' : ev.level === 'warn' ? 'alert' : 'info';
       return `<div class="event event-notice"><span class="notice-pill ${escapeHtml(ev.level || 'info')}">${icon(iconName)}<span>${escapeHtml(ev.content)}</span></span></div>`;
     }
+    if (ev.type === 'model') return renderModelEvent(ev);
     if (ev.type === 'tool') return renderToolEvent(ev, thread);
     return '';
   }
@@ -647,6 +682,74 @@
     if (ev.status === 'awaiting_approval') return true;
     if (Object.prototype.hasOwnProperty.call(state.toolOverrides, ev.id)) return !!state.toolOverrides[ev.id];
     return ev.status === 'error' || ev.status === 'blocked';
+  }
+
+  function isModelOpen(ev) {
+    if (Object.prototype.hasOwnProperty.call(state.modelOverrides, ev.id)) return !!state.modelOverrides[ev.id];
+    return false;
+  }
+
+  function renderModelEvent(ev) {
+    const reasoning = String(ev.reasoning ?? '').trim();
+    const content = String(ev.content ?? '').trim();
+    const hasReasoning = reasoning.length > 0;
+    const hasContent = content.length > 0;
+    const open = isModelOpen(ev);
+    const purposeLabel = MODEL_PURPOSE_LABEL[ev.purpose] || '';
+    const stats = [];
+    if (hasReasoning) stats.push(`思维链 ${reasoning.length.toLocaleString('zh-CN')} 字符`);
+    if (hasContent) stats.push(`输出 ${content.length.toLocaleString('zh-CN')} 字符`);
+    const duration = formatDurationMs(ev.durationMs);
+    if (duration) stats.push(`用时 ${duration}`);
+    const preview = oneLinePreview(reasoning || content, 140);
+    const bodyId = `model-body-${ev.id}`;
+
+    const sections = [];
+    if (hasReasoning) {
+      sections.push(`<div class="model-section">
+        <div class="model-section-head"><span class="detail-label">思维链</span><span class="model-section-meta">${reasoning.length.toLocaleString('zh-CN')} 字符</span></div>
+        <pre class="model-thought">${escapeHtml(reasoning)}</pre>
+      </div>`);
+    }
+    if (hasContent) {
+      sections.push(`<div class="model-section${hasReasoning ? ' model-section-gap' : ''}">
+        <div class="model-section-head"><span class="detail-label">模型输出（不含思维链）</span><span class="model-section-meta">${content.length.toLocaleString('zh-CN')} 字符</span></div>
+        <pre class="code-block model-raw">${escapeHtml(content)}</pre>
+      </div>`);
+    }
+    if (!hasReasoning && !hasContent) {
+      sections.push('<p class="model-empty">模型这次没有返回任何文本内容。</p>');
+    }
+    if (ev.finishReason === 'length') {
+      sections.push(`<p class="model-truncated">${icon('alert')}<span>输出已达到 token 上限，内容可能被截断。</span></p>`);
+    }
+    const footer = [];
+    if (ev.finishReason) footer.push(`结束原因：${ev.finishReason}`);
+    const completionTokens = Number(ev.usage?.completionTokens) || 0;
+    if (completionTokens > 0) footer.push(`输出 tokens：${completionTokens.toLocaleString('zh-CN')}`);
+    const footerHtml = footer.length ? `<div class="model-foot">${escapeHtml(footer.join(' · '))}</div>` : '';
+
+    return `<article class="event event-model" data-event-id="${escapeHtml(ev.id)}">
+      <div class="model-card${open ? ' open' : ''}">
+        <button class="model-head" type="button" data-model-toggle="${escapeHtml(ev.id)}" aria-expanded="${open ? 'true' : 'false'}" aria-controls="${escapeHtml(bodyId)}">
+          <span class="model-icon" aria-hidden="true">${icon('thought')}</span>
+          <span class="model-title-wrap">
+            <span class="model-title-line">
+              <span class="model-name">模型输出</span>
+              ${hasReasoning ? '<span class="model-reasoning-badge">思维链</span>' : ''}
+              ${purposeLabel ? `<span class="model-purpose">${escapeHtml(purposeLabel)}</span>` : ''}
+              <span class="model-stats">${escapeHtml(stats.join(' · '))}</span>
+            </span>
+            ${preview ? `<span class="model-preview">${escapeHtml(preview)}</span>` : ''}
+          </span>
+          <span class="model-chevron" aria-hidden="true">${icon('chevron')}</span>
+        </button>
+        <div class="model-body" id="${escapeHtml(bodyId)}">
+          ${sections.join('')}
+          ${footerHtml}
+        </div>
+      </div>
+    </article>`;
   }
 
   function toolSubject(ev) {
@@ -1257,6 +1360,23 @@
       if (approve) { void decideApproval(approve.dataset.approve, true); return; }
       const reject = event.target.closest('[data-reject]');
       if (reject) { void decideApproval(reject.dataset.reject, false); return; }
+      const modelToggle = event.target.closest('[data-model-toggle]');
+      if (modelToggle) {
+        const id = modelToggle.dataset.modelToggle;
+        const ev = state.currentThread?.events.find((e) => e.id === id && e.type === 'model');
+        if (!ev) return;
+        const open = !isModelOpen(ev);
+        state.modelOverrides[id] = open;
+        // Toggle in place (instead of rebuilding the whole timeline) so opening
+        // a card never jumps the scroll position or drops keyboard focus.
+        const card = modelToggle.closest('.model-card');
+        if (card) {
+          card.classList.toggle('open', open);
+          modelToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        }
+        state.timelineKey = timelineRenderKey(state.currentThread);
+        return;
+      }
       const toggle = event.target.closest('[data-tool-toggle]');
       if (toggle) {
         const id = toggle.dataset.toolToggle;

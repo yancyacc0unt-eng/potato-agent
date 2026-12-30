@@ -305,8 +305,9 @@ export class AgentService {
     };
   }
 
-  async _chat(thread, run, messages, { maxTokens, temperature } = {}) {
+  async _chat(thread, run, messages, { maxTokens, temperature, purpose = 'agent' } = {}) {
     const settings = this.getSettings();
+    const startedAt = Date.now();
     const result = await chatCompletion({
       baseUrl: settings.baseUrl,
       model: settings.model,
@@ -318,6 +319,20 @@ export class AgentService {
     thread.usage.calls += 1;
     thread.usage.promptTokens += result.usage.promptTokens;
     thread.usage.completionTokens += result.usage.completionTokens;
+    // Keep every model response (including intermediate thinking and raw
+    // tool-call markup) in the thread so the user can inspect all output.
+    thread.events.push({
+      id: newId('evt'),
+      type: 'model',
+      turnId: run.turnId,
+      purpose,
+      content: String(result.text ?? ''),
+      reasoning: String(result.reasoning ?? ''),
+      finishReason: result.finishReason ?? null,
+      usage: this._usage(result),
+      durationMs: Math.max(0, Date.now() - startedAt),
+      createdAt: nowIso(),
+    });
     thread.updatedAt = nowIso();
     this.store.save();
     return result;
@@ -336,6 +351,7 @@ export class AgentService {
         const result = await this._chat(thread, run, messages, {
           maxTokens: Math.min(Math.max(settings.maxOutputTokens, 160), 500),
           temperature: 0.05,
+          purpose: 'final',
         });
         const parsed = parseModelOutput(result.text);
         let candidate = parsed.text.trim();
@@ -440,14 +456,14 @@ export class AgentService {
       let messages = buildAgentMessages({ thread, workspace: settings.workspace, mode: thread.mode, skills, reminder, lastToolHint, compact: compactUsed });
       let result;
       try {
-        result = await this._chat(thread, run, messages);
+        result = await this._chat(thread, run, messages, { purpose: 'agent' });
       } catch (error) {
         if (run.cancelled) return;
         if (error instanceof LMStudioError && error.code === 'context_length' && !compactUsed) {
           compactUsed = true;
           messages = buildAgentMessages({ thread, workspace: settings.workspace, mode: thread.mode, skills, reminder, lastToolHint, compact: true });
           try {
-            result = await this._chat(thread, run, messages);
+            result = await this._chat(thread, run, messages, { purpose: 'agent' });
           } catch (retryError) {
             if (run.cancelled) return;
             throw retryError;
@@ -783,6 +799,7 @@ export class AgentService {
       const result = await this._chat(thread, run, messages, {
         temperature: Math.min(Number(settings.temperature) || 0, 0.05),
         maxTokens: Math.min(Math.max(Number(settings.maxOutputTokens) || 650, 160), 500),
+        purpose: 'skill',
       });
       if (run.cancelled) return;
       const parsed = parseModelOutput(result.text);
@@ -821,6 +838,7 @@ export class AgentService {
       const result = await this._chat(thread, run, messages, {
         temperature: Math.min(Number(settings.temperature) || 0, 0.05),
         maxTokens: Math.min(Math.max(Number(settings.maxOutputTokens) || 650, 160), 320),
+        purpose: 'mutation',
       });
       if (run.cancelled) return;
       const parsed = parseModelOutput(result.text);
