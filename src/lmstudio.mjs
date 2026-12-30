@@ -1,6 +1,3 @@
-import http from 'node:http';
-import https from 'node:https';
-
 export class LMStudioError extends Error {
   constructor(message, { status = null, code = 'lm_error', details = null } = {}) {
     super(message);
@@ -42,35 +39,6 @@ function errorMessageFromBody(body, status) {
   }
   if (typeof body === 'string' && body.trim()) return body.trim().slice(0, 500);
   return `HTTP ${status}`;
-}
-
-function postJson(url, body, { headers, signal }) {
-  const target = new URL(url);
-  const transport = target.protocol === 'https:' ? https : http;
-  return new Promise((resolve, reject) => {
-    const request = transport.request(target, {
-      method: 'POST',
-      headers: { ...headers, 'content-length': Buffer.byteLength(body) },
-      signal,
-    }, (response) => {
-      const chunks = [];
-      response.on('data', (chunk) => chunks.push(chunk));
-      response.once('end', () => {
-        resolve({
-          ok: response.statusCode >= 200 && response.statusCode < 300,
-          status: response.statusCode ?? 0,
-          text: Buffer.concat(chunks).toString('utf8'),
-        });
-      });
-      response.once('aborted', () => reject(new Error('LM Studio closed the response before it was complete.')));
-      response.once('error', reject);
-      response.once('close', () => {
-        if (!response.complete) reject(new Error('LM Studio closed the response before it was complete.'));
-      });
-    });
-    request.once('error', reject);
-    request.end(body);
-  });
 }
 
 export async function listModels(baseUrl, { timeoutMs = 5000 } = {}) {
@@ -346,7 +314,266 @@ export function splitReasoningFromContent(content, { knownReasoning = [] } = {})
   return { content: source, reasoning: '' };
 }
 
-export async function chatCompletion({ baseUrl, model, messages, temperature = 0.1, maxTokens = 650, signal }) {
+function createCompletionAccumulator() {
+  let rawContent = '';
+  let contentReasoning = '';
+  const fieldBuffers = new Map();
+
+  function addFields(source) {
+    if (!source || typeof source !== 'object') return false;
+    let changed = false;
+    for (const field of REASONING_FIELDS) {
+      if (!Object.prototype.hasOwnProperty.call(source, field)) continue;
+      const value = source[field];
+      if (value === null || value === undefined || typeof value === 'boolean') continue;
+      const text = textFromValue(value);
+      if (!text) continue;
+      fieldBuffers.set(field, (fieldBuffers.get(field) || '') + text);
+      changed = true;
+    }
+    return changed;
+  }
+
+  function addContent(value) {
+    const parts = contentAndReasoningFromContent(value);
+    let changed = false;
+    if (parts.text) {
+      rawContent += parts.text;
+      changed = true;
+    }
+    if (parts.reasoning.length) {
+      contentReasoning += parts.reasoning.join('');
+      changed = true;
+    }
+    return changed;
+  }
+
+  function addDelta(delta, choice = null) {
+    let changed = addContent(delta?.content);
+    changed = addFields(delta) || changed;
+    if (choice) changed = addFields(choice) || changed;
+    return changed;
+  }
+
+  function addMessage(message, choice = null) {
+    let changed = addContent(message?.content);
+    changed = addFields(message) || changed;
+    if (choice) changed = addFields(choice) || changed;
+    return changed;
+  }
+
+  function snapshot() {
+    const separate = [];
+    for (const field of REASONING_FIELDS) {
+      const value = fieldBuffers.get(field);
+      if (value && value.trim()) separate.push(value);
+    }
+    const knownReasoning = [...separate];
+    if (contentReasoning.trim()) knownReasoning.push(contentReasoning);
+    const inline = splitReasoningFromContent(rawContent, { knownReasoning });
+    const reasoning = uniqueTextParts([...knownReasoning, inline.reasoning]).join('\n\n');
+    return { text: inline.content, reasoning, rawContent };
+  }
+
+  return { addDelta, addMessage, snapshot };
+}
+
+function normalizeUsage(rawUsage, { hasReasoning = false } = {}) {
+  const usage = rawUsage && typeof rawUsage === 'object' ? rawUsage : {};
+  const promptTokens = Number(usage.prompt_tokens) || 0;
+  const completionTokens = Number(usage.completion_tokens) || 0;
+  const totalTokens = Number(usage.total_tokens) || promptTokens + completionTokens;
+  const details = usage.completion_tokens_details && typeof usage.completion_tokens_details === 'object'
+    ? usage.completion_tokens_details
+    : {};
+  let reasoningTokens = null;
+  for (const candidate of [
+    details.reasoning_tokens,
+    usage.reasoning_tokens,
+    usage.reasoning_output_tokens,
+    usage.output_tokens_details?.reasoning_tokens,
+  ]) {
+    if (candidate === null || candidate === undefined || candidate === '') continue;
+    const value = Number(candidate);
+    if (Number.isFinite(value)) { reasoningTokens = value; break; }
+  }
+  let outputTokens = null;
+  if (reasoningTokens !== null) outputTokens = Math.max(0, completionTokens - reasoningTokens);
+  else if (!hasReasoning && completionTokens > 0) outputTokens = completionTokens;
+  return { promptTokens, completionTokens, totalTokens, reasoningTokens, outputTokens };
+}
+
+function chatErrorFromResponse(status, data, model) {
+  const message = errorMessageFromBody(data, status);
+  const lower = `${message} ${JSON.stringify(data?.error ?? '')}`.toLowerCase();
+  let code = 'chat_failed';
+  let human = `LM Studio 返回错误：${message}`;
+  if (status === 404 || /model.*not found|no.*model|model.*not loaded|no models/i.test(lower)) {
+    code = 'model_not_found';
+    human = `模型 “${model}” 不可用。请在 LM Studio 中加载它，并在设置中选择已加载的模型。`;
+  } else if (/context|maximum.*length|token.*limit|too long|exceed/i.test(lower)) {
+    code = 'context_length';
+    human = '这次请求超出了模型的上下文长度。可以新建对话、缩短任务，或在设置中减少单路最大 tokens。';
+  }
+  return new LMStudioError(human, { status, code, details: message });
+}
+
+function completionResultFromData(data) {
+  const choice = data?.choices?.[0] ?? null;
+  const message = choice?.message && typeof choice.message === 'object' ? choice.message : {};
+  const accumulator = createCompletionAccumulator();
+  accumulator.addMessage(message, choice);
+  const snapshot = accumulator.snapshot();
+  return {
+    ...snapshot,
+    finishReason: choice?.finish_reason ?? null,
+    usage: normalizeUsage(data?.usage, { hasReasoning: !!snapshot.reasoning }),
+    raw: data,
+  };
+}
+
+async function readSseCompletion(response, { onProgress = null, signal } = {}) {
+  if (!response.body) throw new LMStudioError('LM Studio 的流式响应为空。', { code: 'bad_response' });
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const accumulator = createCompletionAccumulator();
+  let buffer = '';
+  let eventData = [];
+  let finishReason = null;
+  let rawUsage = null;
+  let done = false;
+  let sawOutput = false;
+
+  const handlePayload = (payload) => {
+    if (payload.trim() === '[DONE]') { done = true; return; }
+    let chunk;
+    try { chunk = JSON.parse(payload); } catch {
+      throw new LMStudioError('LM Studio 返回了无法解析的流式响应。', { code: 'bad_response' });
+    }
+    if (chunk?.error) {
+      const message = errorMessageFromBody(chunk, 0);
+      throw new LMStudioError(`LM Studio 返回错误：${message}`, { code: 'chat_failed', details: message });
+    }
+    if (Array.isArray(chunk?.choices)) {
+      for (const choice of chunk.choices) {
+        if (!choice || typeof choice !== 'object') continue;
+        if (choice.finish_reason) finishReason = choice.finish_reason;
+        const delta = choice.delta && typeof choice.delta === 'object'
+          ? choice.delta
+          : (choice.message && typeof choice.message === 'object' ? choice.message : null);
+        if (!delta) continue;
+        if (accumulator.addDelta(delta, choice)) {
+          const snapshot = accumulator.snapshot();
+          if (snapshot.text || snapshot.reasoning || snapshot.rawContent) sawOutput = true;
+          if (onProgress) onProgress(snapshot);
+        }
+      }
+    }
+    if (chunk?.usage && typeof chunk.usage === 'object') rawUsage = chunk.usage;
+  };
+
+  const flushEvent = () => {
+    if (!eventData.length) return;
+    const payload = eventData.join('\n');
+    eventData = [];
+    handlePayload(payload);
+  };
+
+  try {
+    while (!done) {
+      const { value, done: streamDone } = await reader.read();
+      if (streamDone) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newlineIndex;
+      while (!done && (newlineIndex = buffer.indexOf('\n')) !== -1) {
+        let line = buffer.slice(0, newlineIndex);
+        buffer = buffer.slice(newlineIndex + 1);
+        if (line.endsWith('\r')) line = line.slice(0, -1);
+        if (!line) flushEvent();
+        else if (line.startsWith('data:')) {
+          let payload = line.slice(5);
+          if (payload.startsWith(' ')) payload = payload.slice(1);
+          eventData.push(payload);
+        }
+      }
+    }
+    if (!done) {
+      buffer += decoder.decode();
+      if (buffer) {
+        for (const rawLine of buffer.split('\n')) {
+          const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+          if (line.startsWith('data:')) {
+            let payload = line.slice(5);
+            if (payload.startsWith(' ')) payload = payload.slice(1);
+            eventData.push(payload);
+          }
+        }
+      }
+      flushEvent();
+    }
+  } catch (error) {
+    if (signal?.aborted || error?.name === 'AbortError') throw error;
+    if (error instanceof LMStudioError) throw error;
+    const wrapped = new Error(error?.message || String(error));
+    wrapped.name = 'StreamReadError';
+    wrapped.cause = error;
+    throw wrapped;
+  } finally {
+    try { reader.releaseLock(); } catch {}
+  }
+
+  if (!done && !finishReason) {
+    if (sawOutput || rawUsage) {
+      throw new LMStudioError('与 LM Studio 的流式输出在完整结束前断开（没有收到结束标记）。已经收到的部分输出已保留，请重试。', { code: 'stream_interrupted' });
+    }
+    throw new Error('LM Studio 的流式响应在产生任何内容前就结束了。');
+  }
+  if (!finishReason && !sawOutput && !rawUsage) {
+    throw new Error('LM Studio 的流式响应没有产生任何内容就结束了。');
+  }
+  const snapshot = accumulator.snapshot();
+  return {
+    ...snapshot,
+    finishReason: finishReason ?? null,
+    usage: normalizeUsage(rawUsage, { hasReasoning: !!snapshot.reasoning }),
+    raw: {
+      object: 'chat.completion',
+      choices: [{ index: 0, message: { role: 'assistant', content: snapshot.rawContent }, finish_reason: finishReason ?? null }],
+      usage: rawUsage || null,
+    },
+  };
+}
+
+async function runCompletionAttempt({ url, requestBody, headers, model, signal, onProgress }) {
+  let response;
+  try {
+    response = await fetch(url, { method: 'POST', headers, body: requestBody, signal });
+  } catch (error) {
+    throw error;
+  }
+  const status = response.status;
+  const contentType = String(response.headers.get('content-type') || '').toLowerCase();
+  if (!response.ok) {
+    let text = '';
+    try { text = await response.text(); } catch {}
+    let data = text;
+    try { data = JSON.parse(text); } catch {}
+    throw chatErrorFromResponse(status, data, model);
+  }
+  if (contentType.includes('text/event-stream')) {
+    return readSseCompletion(response, { onProgress, signal });
+  }
+  let rawText;
+  try { rawText = await response.text(); } catch (error) { throw error; }
+  let data;
+  try { data = JSON.parse(rawText); } catch {
+    throw new LMStudioError(`LM Studio 返回了无法解析的响应（HTTP ${status}）。`, { status, code: 'bad_response' });
+  }
+  if (data?.error) throw chatErrorFromResponse(status, data, model);
+  return completionResultFromData(data);
+}
+
+export async function chatCompletion({ baseUrl, model, messages, temperature = 0.1, maxTokens = 650, signal, onProgress = null }) {
   const base = normalizeBaseUrl(baseUrl);
   if (!model) throw new LMStudioError('还没有选择模型。请在设置中选择一个已加载的 LM Studio 模型。', { code: 'no_model' });
   const requestBody = JSON.stringify({
@@ -354,83 +581,40 @@ export async function chatCompletion({ baseUrl, model, messages, temperature = 0
     messages,
     temperature,
     max_tokens: maxTokens,
-    stream: false,
+    stream: true,
+    stream_options: { include_usage: true },
   });
-  const headers = authHeaders({ 'content-type': 'application/json', accept: 'application/json' });
-  let res;
-  let rawText;
-  let requestError;
+  const headers = authHeaders({ 'content-type': 'application/json', accept: 'text/event-stream, application/json' });
+  const url = `${base}/v1/chat/completions`;
+  let requestError = null;
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    let emitted = false;
     try {
-      const response = await postJson(`${base}/v1/chat/completions`, requestBody, { headers, signal });
-      res = response;
-      rawText = response.text;
-      requestError = null;
-      break;
+      return await runCompletionAttempt({
+        url,
+        requestBody,
+        headers,
+        model,
+        signal,
+        onProgress: (snapshot) => {
+          if (snapshot.text || snapshot.reasoning || snapshot.rawContent) emitted = true;
+          if (onProgress) onProgress(snapshot);
+        },
+      });
     } catch (error) {
       if (signal?.aborted || error?.name === 'AbortError') throw error;
+      if (error instanceof LMStudioError) throw error;
       requestError = error;
+      if (emitted) {
+        throw new LMStudioError(`与 LM Studio 的流式输出中断（${base}）。已经收到的部分输出已保留，请重试。`, {
+          code: 'stream_interrupted',
+          details: error?.cause?.code || error?.message,
+        });
+      }
     }
   }
-  if (requestError) {
-    throw new LMStudioError(`与 LM Studio 的推理请求中断（${base}）。服务可能仍在运行，请稍后重试。`, {
-      code: 'request_interrupted',
-      details: requestError?.cause?.code || requestError?.message,
-    });
-  }
-  let data;
-  try { data = JSON.parse(rawText); } catch {
-    throw new LMStudioError(`LM Studio 返回了无法解析的响应（HTTP ${res.status}）。`, { status: res.status, code: 'bad_response' });
-  }
-  if (!res.ok) {
-    const message = errorMessageFromBody(data, res.status);
-    const lower = `${message} ${JSON.stringify(data?.error ?? '')}`.toLowerCase();
-    let code = 'chat_failed';
-    let human = `LM Studio 返回错误：${message}`;
-    if (res.status === 404 || /model.*not found|no.*model|model.*not loaded|no models/i.test(lower)) {
-      code = 'model_not_found';
-      human = `模型 “${model}” 不可用。请在 LM Studio 中加载它，并在设置中选择已加载的模型。`;
-    } else if (/context|maximum.*length|token.*limit|too long|exceed/i.test(lower)) {
-      code = 'context_length';
-      human = '这次请求超出了模型的上下文长度。可以新建对话、缩短任务，或在设置中减少最大回答 tokens。';
-    }
-    throw new LMStudioError(human, { status: res.status, code, details: message });
-  }
-  const choice = data?.choices?.[0] ?? null;
-  const message = choice?.message && typeof choice.message === 'object' ? choice.message : {};
-  const contentParts = contentAndReasoningFromContent(message.content);
-  const separateReasoning = [];
-  for (const source of [message, choice]) {
-    if (!source || typeof source !== 'object') continue;
-    for (const field of REASONING_FIELDS) {
-      if (!Object.prototype.hasOwnProperty.call(source, field)) continue;
-      const value = source[field];
-      if (value === null || value === undefined || typeof value === 'boolean') continue;
-      const text = textFromValue(value);
-      if (text.trim()) separateReasoning.push(text);
-    }
-  }
-  const knownReasoning = [...separateReasoning, ...contentParts.reasoning];
-  const inlineReasoning = splitReasoningFromContent(contentParts.text, { knownReasoning });
-  const reasoning = uniqueTextParts([
-    ...knownReasoning,
-    inlineReasoning.reasoning,
-  ]).join('\n\n');
-  // `text` contains the complete non-reasoning output (including any raw
-  // <tool_call> markup); `reasoning` holds the chain-of-thought. Neither is
-  // dropped, and the reasoning is never sent back to the model in later turns.
-  const text = inlineReasoning.content;
-  const usage = data?.usage || {};
-  return {
-    text,
-    reasoning,
-    rawContent: contentParts.text,
-    finishReason: choice?.finish_reason ?? null,
-    usage: {
-      promptTokens: Number(usage.prompt_tokens) || 0,
-      completionTokens: Number(usage.completion_tokens) || 0,
-      totalTokens: Number(usage.total_tokens) || 0,
-    },
-    raw: data,
-  };
+  throw new LMStudioError(`与 LM Studio 的推理请求中断（${base}）。服务可能仍在运行，请稍后重试。`, {
+    code: 'request_interrupted',
+    details: requestError?.cause?.code || requestError?.message,
+  });
 }

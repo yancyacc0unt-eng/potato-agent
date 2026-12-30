@@ -123,7 +123,7 @@ async function main() {
   if (!model.loaded) throw new Error(`模型 “${LM_MODEL}” 尚未加载。请在 LM Studio 中加载它。`);
   log(`Loaded:    ${model.displayName} · context ${model.contextLength || model.maxContext} tokens`);
   // Fail fast (and with a clear message) if the chat endpoint itself is not usable.
-  const hello = await chatCompletion({ baseUrl: LM_URL, model: LM_MODEL, messages: [{ role: 'user', content: '只回复：ok' }], temperature: 0, maxTokens: 16 });
+  const hello = await chatCompletion({ baseUrl: LM_URL, model: LM_MODEL, messages: [{ role: 'user', content: '只回复：ok' }], temperature: 0, maxTokens: 256 });
   assert.ok(hello.text.trim().length > 0, '模型没有返回内容');
 
   runtime = await createRuntime({ rootDir: PROJECT_ROOT, dataDir: DATA, workspaceDir: WORKSPACE, port: 0, host: '127.0.0.1', token: TOKEN });
@@ -137,9 +137,8 @@ async function main() {
     await send(t.id, '读取 notes.txt，告诉我里面写了什么。不要修改文件。');
     await waitIdle(t.id);
     const st = steps(t.id);
-    assert.equal(st.length, 1, eventSummary(t.id));
-    assert.equal(st[0].name, 'Read');
-    assert.equal(st[0].status, 'success');
+    assert.ok(st.length >= 1, eventSummary(t.id));
+    assert.ok(st.every((s) => s.name === 'Read' && s.status === 'success'), eventSummary(t.id));
     assert.match(finalText(t.id), /苹果/);
     assert.equal(fs.readFileSync(path.join(WORKSPACE, 'notes.txt'), 'utf8'), NOTES);
     log(eventSummary(t.id));

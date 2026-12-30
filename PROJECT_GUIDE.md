@@ -1081,7 +1081,7 @@ Body: {
 | `user` | `id,type,turnId,content,createdAt` | 用户任务；content 为 trim 后的文本；首条决定标题。 |
 | `assistant` | `id,type,turnId,content,createdAt` | 最终回答（只保存 `parseModelOutput.text` 的最终文本，不保存工具标记/思维链）；取消或错误时不产生。空文本会被 `_completeRun` 替换为“（模型没有返回内容）”，正常路径提前拦截空文本。 |
 | `tool` | `id,type,turnId,name,args,status,requiresApproval,summary,preview,result,error,createdAt,startedAt,finishedAt`；可选 `auto:true`、`decisionReason` | 一次工具步骤。`args` 为 `prepared.args`（规范名/参数）；`result` 为 `{ok, summary, modelContent}` 或 `null`；`error` 失败原因；`requiresApproval` 为布尔（准备失败/自动补读/拒绝为 false）。`status`：`awaiting_approval`、`running`、`success`、`error`、`denied`、`blocked`、`cancelled`。 |
-| `model` | `id,type,turnId,purpose,content,reasoning,finishReason,usage,budget,durationMs,streaming,createdAt`；可选 `cancelled`、`error`、`budgetExceeded` | 一次模型调用（Agent 或 finalizer）。`purpose: "agent" | "final"`。详见 §6.2。 |
+| `model` | `id,type,turnId,purpose,content,reasoning,finishReason,usage,budget,durationMs,streaming,createdAt`；可选 `cancelled`、`error`、`budgetExceeded` | 一次模型调用（Agent 或 finalizer）。`purpose` 为 `"agent"` 或 `"final"`。详见 §6.2。 |
 | `notice` | `id,type,turnId,level,content,createdAt` | 用户提示；`level` 为 `info`/`warn`/`error`；`turnId` 本轮或 `null`。例如自动补读、replace_all 自动修正、Skill 名称补全、maxSteps 告知、任务取消、启动中断、工作区切换。 |
 
 `tool.preview` 形状：
@@ -1586,7 +1586,7 @@ description: 把零散的工作记录整理成清晰、可交付的周报
 
 | 字段 | 规则 |
 |---|---|
-| 名称 | trim 后非空；≤60 字符；不能含 `\ / : * ? " < > |` 或控制字符（`\u0000-\u001f`）。 |
+| 名称 | trim 后非空；≤60 字符；不能含路径分隔、通配、引号、尖括号或竖线等符号（反斜杠、斜杠、冒号、星号、问号、双引号、尖括号、竖线），也不能含控制字符（`\u0000-\u001f`）。 |
 | 一句话说明 | 压缩空白、trim；≤240 字符；为空时创建时自动用 `oneLine(content, 100)` 生成；读取旧文件为空时 `_read()` 用 `oneLine(body, 120)` 兜底。 |
 | 内容 | 归一 LF 并 trim；非空；≤30,000 字符。 |
 
@@ -1965,4 +1965,130 @@ dist/
 - **构建信息与版本**：`BUILD-INFO` 自报 Node v26.15.0、exe 63.2 MB；版本号在多处手写，没有单一版本源；发版容易漏同步。`package.json` 的 `engines` 不被运行时代码强制检查；`start.cmd`/`build-desktop.ps1` 只检查 `node`/`dotnet` 命令存在。
 - **测试范围**：`npm test` 不含 UI smoke、live、desktop；没有覆盖率门槛/CI；真实 LM Studio 的 tokenizer/usage 细节与 2B 输出质量不可由假 LM 测试完全代表；PowerShell 绕过/误报、多标签、非回环部署、旧 state 迁移、长会话压力、并发线程等未覆盖。
 
-<!-- GUIDE-CONTINUE-11C -->
+### 11.6 常见问题（FAQ）
+
+**问：为什么流式输出不是逐字即时出现，而是每隔一小段才更新？**  
+答：LM Studio→Node 是 SSE，Node 每次收到增量会立即更新内存 `model` 事件；但浏览器每 120 ms 轮询一次整条线程并原地刷新 DOM，所以延迟最多约一个轮询周期加渲染时间。不是 WebSocket 推送。页面切到后台时轮询还会被浏览器节流。
+
+**问：`maxOutputTokens` 明明是 650，为什么 `budgetExceeded` 说思维链超过单路预算，或正文很短？**  
+答：LM Studio 只接受一个共享的 `max_tokens`；应用申请 `2×650=1300` 并把它当“两路各 650”的目标，不能强制分离。若思维链用了 >650，会占正文额度；`budgetExceeded` 是事后按 usage 报告，不是应用截断。可提高单路值、换更大上下文/更强模型，或降低思维链倾向。
+
+**问：为什么卡片只有“总输出 tokens（未分项）”，没有“思维链 tokens / 输出 tokens”？**  
+答：LM Studio 的 usage 没返回 reasoning 明细（`completion_tokens_details.reasoning_tokens` 等），应用不会用字符数猜 token。若服务支持，会显示分项与 `/ 单路预算`；否则只显示 `completion_tokens` 总数。
+
+**问：为什么模型重复调用同一工具不再被拦截？怎么防止它无限重复？**  
+答：这是本轮明确的新政策，为了允许写后核对、失败重试。硬限制是 `maxSteps`（默认 12，可设 1–256）、用户停止、模型自行结束或错误；到上限会暂停并 finalizer 总结，用户发“继续”才进入新 turn。每次调用仍受审批/路径/安全规则约束。
+
+**问：为什么 Write/Edit 成功后模型还在继续调工具？**  
+答：成功文件修改不再自动收尾。模型会收到“修改已成功保存；可以继续调用工具或直接汇报”的提示，自行决定。如果它卡在循环里，点“停止”或减小 `maxSteps`；达到上限会由 finalizer 收尾。
+
+**问：模型没先 Read 就 Edit，为什么时间线多了一个“读取文件”步骤？**  
+答：这是 harness 的自动补读：准备阶段发现未读/哈希过期，先以 `auto:true` 执行一次 Read（不占 `maxSteps`、不需审批），再重新校验并继续模型原来的修改调用。不是模型额外发起的调用，也不会因这步失败就绕过先读后改。
+
+**问：为什么回答突然变短、像模板，或加载的 Skill 格式没保留？**  
+答：可能到达 `maxSteps`、连续格式错误、伪造执行拦截，进入了 finalizer。finalizer 只看真实步骤摘要（每步 ≤1,600 字符），不拿完整对话、思维链或 Skill 全文；无任何成功步骤时直接确定性兜底。可以先看线程里是否有“已达到…上限/模型连续…/模型没有调用工具…”notice；缩小题、减少无效重复，或确保模型在到达上限前正常加载并按 Skill 回答。
+
+**问：为什么“工作区内修改”模式里 PowerShell 还要确认？它不是工作区内的操作吗？**  
+答：该模式只自动放行工作区内的文件工具；PowerShell 进程本身不受工作区沙箱限制（cwd 只是起点），所以 review/workspace 每一单都需人工确认，trusted 通过安全阀后自动。不要把它当文件沙箱。
+
+**问：如何备份/迁移/重置？**  
+答：停止应用，备份 `data/`（桌面：`%LOCALAPPDATA%\PotatoAgent\data`）与工作区；恢复时放回并重新选工作区（state 里是绝对路径）。重置：关闭应用后备份并移走/重命名数据目录；工作区另管。不要直接删工作区来重置状态。详见 §10.4。
+
+**问：为什么刚改的代码在打包 exe 里没生效？**  
+答：当前 `dist` 构建早于本轮源码；双击旧 exe 不会自动重建。执行 `build.cmd` 或让 `start.cmd` 发现过期并重建。仅跑 `-ForLaunch` 不会更新 ZIP；要分发新 ZIP 用完整构建。详见 §10.2。
+
+**问：为什么仓库里的旧报告/打包 README 和现在不一致？**  
+答：`docs/LIVE_TEST_REPORT.md` 是 2026-12-17 的历史记录（33 项、旧结束/重复政策），`desktop/PACKAGE-README.txt` 有一句旧“写完即收尾”，README 的 8192 请求说法也不准确。以本指南和当前源码为准；发版前应更新这些文件并重建（见 §1.6）。
+
+**问：在另一台机器上用成品需要装 Node/.NET 吗？怎么从源码跑？**  
+答：直接运行 `dist\PotatoAgent\PotatoAgent.exe` 或解压 ZIP 运行 exe 不需要 Node/.NET；仍需 WebView2 Runtime 与 LM Studio。源码运行 `npm start`/`start-browser.cmd` 需 Node ≥22；构建桌面需 .NET SDK 8+ 与首次 NuGet 网络。`start.cmd`/`build.cmd` 在开发仓库使用，不是分发包的一部分。
+
+**问：可以多用户/局域网/远程部署吗？**  
+答：当前不是为多用户或公网设计的：没有账号体系、TLS、租户；token 内嵌在未鉴权首页；默认回环。若自行改 `POTATO_HOST` 或反代，需要自行解决访问控制与传输安全；文件工具/审批边界仍只针对单机本地使用模型。
+
+**问：为什么测试总数一会儿 33、一会儿 52？**  
+答：33 是旧 `docs/LIVE_TEST_REPORT.md` 记录；当前 `test/unit` 的 7 个测试文件共 52 个 `test(...)`（README 也写 52）。本次文档工作没有重新执行测试。若新改动后测试有增减，请以 `test/unit` 源码计数和最新运行结果为准。
+
+---
+
+## 12. 模块索引、术语表与维护清单
+
+### 12.1 后端模块与关键函数
+
+| 文件 | 关键导出/函数 | 职责与调用关系 |
+|---|---|---|
+| `server.mjs` | 顶层启动 | 读 env/args，`createRuntime`，`listen`，信号退出；不导出库。 |
+| `src/runtime.mjs` | `createRuntime`、`DEFAULT_SETTINGS`、`APP_VERSION`、`SettingsError` | 装配依赖、默认设置、bootstrap、设置更新/工作区切换、`lmStatus`、`listen/close`。 |
+| `src/agent.mjs` | `AgentService`、`AgentError` | `sendMessage` → `_runTurn`；`_chat` 建 model 事件并调 LM；`_generateFinal/_finishWithFinal`；`_autoReadForModify`；审批/取消/恢复/清理。 |
+| `src/http.mjs` | `createHttpServer` | 静态白名单、首页 token 注入、API 路由、鉴权、JSON 读取、安全头、错误映射。 |
+| `src/lmstudio.mjs` | `chatCompletion`、`listModels`、`normalizeBaseUrl`、`splitReasoningFromContent`、`LMStudioError` | 模型发现；SSE/JSON 补全；推理/正文累加；usage 归一化；重试/分类。 |
+| `src/tools.mjs` | `ToolService`、`normalizeCall`、`canonicalToolName`、`requiresApproval`、`TOOL_NAMES` | 参数别名/规范化；7 个工具 prepare/execute；knownFiles；审批预览；三档权限入口。 |
+| `src/paths.mjs` | `resolveAgentPath`、`mutationSafetyReason`、`validateWorkspaceDirectory`、`isWithin` | 路径真实解析、工作区/数据目录/硬保护。 |
+| `src/powershell.mjs` | `inspectPowerShell`、`evaluatePowerShellInspection`、`runPowerShell`、`sanitizeEnv` | AST 检查调用、策略判断、环境净化、执行、超时/取消/输出限制/杀树。 |
+| `src/ps-inspect.ps1` | — | 只解析不执行的 AST→JSON 检查器。 |
+| `src/prompts.mjs` | `buildSystemPrompt`、`buildAgentMessages`、`buildFinalizerMessages`、`finalFallbackFromSteps`、`MODE_INFO`、各类启发式 | 模式文案、系统提示、干净消息重建、续写/最终提示、检测/兜底。 |
+| `src/protocol.mjs` | `parseModelOutput`、`parseJsonish`、`extractJsonValue` | 宽容提取 `<tool_call>`/`<tool_use>`、多块/数组、JSON-ish 修复。 |
+| `src/store.mjs` | `StateStore`、`MODES` | state.json 加载/保存、线程字段规范化、线程 CRUD、`recoveryNotice`。 |
+| `src/skills.mjs` | `SkillsService`、`parseFrontmatter`、`serializeSkillFile`、`skillFromMarkdown` | Skill CRUD、frontmatter、校验、导入。 |
+| `src/diff.mjs` | `buildDiff`、`formatDiffForText` | 审批用行级 LCS/上下文/统计。 |
+| `src/util.mjs` | `newId`、`truncate`、`stableStringify` 等 | 通用小工具；`stableStringify` 仍被 `callSignature` 用。 |
+
+### 12.2 前端与支撑文件
+
+| 文件 | 作用 |
+|---|---|
+| `public/index.html` | 结构、id/aria 钩子、三个 starter prompt、Settings/Skills dialog；`__POTATO_TOKEN__` 占位；加载 `/app.js`、`/styles.css`、favicon、manifest。 |
+| `public/app.js` | 全部前端行为：状态、API、轮询、时间线渲染/增量更新、模型/工具/审批 UI、Markdown、Skills/Settings、快捷键/响应式。 |
+| `public/styles.css` | 主题 token、布局、卡片、流式样式、`model-thought`/`model-raw` 无高度限制、响应式、减少动效。 |
+| `public/manifest.webmanifest`、`favicon.svg` | PWA 元数据/图标；无 service worker。 |
+| `desktop/PotatoAgent.WebView/Program.cs` | 单实例、`DesktopHost`（Node/Job/日志/健康检查/首次种子）、`MainForm`/WebView2、`ProcessJob`。 |
+| `desktop/PotatoAgent.WebView/PotatoAgent.WebView.csproj`、`app.manifest`、`Assets/*` | 宿主项目配置/权限/图标。 |
+| `desktop/PACKAGE-README.txt` | 分发 README 源（过时一句需修）。 |
+| `build-desktop.ps1`、`build.cmd`、`start.cmd`、`start-browser.cmd` | 构建/启动入口与增量判断。 |
+| `test/unit/helpers.mjs` | fake LM SSE、char=token 预算、harness、waitFor；其余 7 个测试文件按 §9.2。 |
+| `test/live-smoke.mjs`、`desktop-smoke.mjs`、`streaming-ui-smoke.mjs` | 真实模型/桌面/流式 UI 的可选 smoke。 |
+| `examples/skills/weekly-review/SKILL.md`、`workspace/*`、`docs/*` | 示例 Skill、默认练习工作区、历史报告/截图。 |
+
+### 12.3 术语表
+
+| 术语 | 含义 |
+|---|---|
+| Thread（线程/任务） | 用户可见的一段对话与时间线；`thr_…`；有独立 mode、events、knownFiles、status。 |
+| Turn（轮） | 一条用户消息开始的执行周期（`turn_…`）；`stepsUsed` 等每轮重新计数。 |
+| Run | 一次内存中的后台执行（`run_…`），持有 AbortController、审批 resolver；不持久化恢复。 |
+| Step（工具步骤） | `tool` 事件；模型发起的一次工具调用（含失败/拒绝/拦截）或 auto Read；成功与否都可见。 |
+| `model` 事件 | 一次模型调用（agent/final）的完整输出、思维链、usage、预算、结束原因；流式期间 `streaming:true`。 |
+| `auto` / 自动补读 | harness 在修改/删除未读或过期文件前自动执行的 Read；不计 maxSteps。 |
+| `knownFiles` | 线程内部“最近读取/成功写入的文件哈希”表；不通过 API 暴露；用于先读后改。 |
+| `finalizer` | 非正常/达上限收尾时用真实步骤记录生成最终回答的独立模型调用；或无成功步骤时的确定性兜底。 |
+| `pendingCalls` | 当前模型回复归一化后、尚未按序处理的工具调用队列；不持久化。 |
+| `maxSteps` | 每轮计入上限的模型发起工具调用数；默认 12，最大 256。 |
+| `maxOutputTokens` | 单路预算目标（默认为 650）；不是硬隔离；请求 `max_tokens = 2×`。 |
+| `budget` / `budgetExceeded` | 模型事件上的预算元数据（reasoning/output/request）与事后超限标记数组。 |
+| `reasoning` / `content` | 分离后的思维链 / 去思维链正文；`rawContent` 是内部未拆分原文，不写入事件。 |
+| SSE | LM Studio→Node 的 `text/event-stream` 数据流；不是浏览器通信方式。 |
+| char = token | 测试 fake LM 把 UTF-16 code unit 当 token 的确定性约定；不是生产计费/计数方式。 |
+| `compact` | 上下文过长时减小历史/工具结果预算的重试模式；不缩系统提示/Skill。 |
+| `dataDir` | 应用数据目录（state/skills）；文件工具所有模式都禁入。 |
+| `workspace` | 用户选择的工作区目录；默认源码 `<root>/workspace`，桌面文档目录；三档模式中文件工具的边界。 |
+| 硬保护（`mutationSafetyReason`） | 所有模式下对磁盘根、系统/程序/数据目录、用户主目录本身等的写入/删除兜底；不覆盖 Read/PS。 |
+| Seed workspace | 桌面首次启动从 `app/seed-workspace` 复制到文档工作区的示例文件；受 `workspace-initialized` 标记控制。 |
+
+### 12.4 修改时的维护清单
+
+1. **改流式/预算**：同步 `src/lmstudio.mjs`、`src/agent.mjs`、`public/app.js`/`styles.css`、`test/unit/helpers.mjs`、`test/unit/streaming-budget.test.mjs`、`test/streaming-ui-smoke.mjs`；核对 `README.md`/本指南的“单路目标、2×、共享 max_tokens、无旧截断”描述。
+2. **改重复调用/maxSteps/自动补读/`replace_all`/finalizer**：同步 `agent.mjs`、`prompts.mjs`，更新 `streaming-budget.test.mjs`、`agent-http.test.mjs`、README 第 7/小模型适配/FAQ 节，并复核 §7 的计数表。
+3. **改工具/权限/路径/PowerShell**：同步 `tools.mjs`/`paths.mjs`/`powershell.mjs`、工具与 PowerShell 测试、README 三档权限与安全节、本指南 §5.5/§5.8；不要把仅提示词规则当成权限。
+4. **改 Skills/LoadSkill**：同步 `skills.mjs`、`agent.mjs`（`_loadedSkillsForTurn`）、`prompts.mjs`、前端 dialog、`skills.test.mjs`/`agent-http.test.mjs`/live smoke；确认 finalizer/9,000 截断/运行中编辑边界仍在文档中。
+5. **改构建/分发**：同步 `build-desktop.ps1`、`desktop/PACKAGE-README.txt`、README、版本四处；完整重建后核对 `dist/BUILD-INFO.txt`、ZIP/SHA；跑 `npm run test:desktop`；修正 `defaultWorkspace` 按钮问题后更新 §10.6。
+6. **发版前**：更新 `README`/`PACKAGE-README`/历史测试记录/本指南；运行 `npm test`、可选的 UI/live/desktop smoke；清掉/重打旧 ZIP；确认 dist 晚于源码；备份数据目录；检查隐私/秘密不被写入提交。
+
+### 12.5 本文核对过的源材料（附录）
+
+- 根：`package.json`、`server.mjs`、`README.md`、`.gitignore`、`build-desktop.ps1`、`build.cmd`、`start.cmd`、`start-browser.cmd`、`PROJECT_GUIDE.md`（本文件）。
+- `src/` 全部 14 个：`agent.mjs`、`lmstudio.mjs`、`prompts.mjs`、`protocol.mjs`、`tools.mjs`、`store.mjs`、`runtime.mjs`、`http.mjs`、`skills.mjs`、`paths.mjs`、`powershell.mjs`、`diff.mjs`、`util.mjs`、`ps-inspect.ps1`。
+- `public/` 全部 5 个：`app.js`、`index.html`、`styles.css`、`manifest.webmanifest`、`favicon.svg`。
+- `desktop/`：`PotatoAgent.WebView/Program.cs`、`PotatoAgent.WebView.csproj`、`app.manifest`、`PACKAGE-README.txt`（图标/图片二进制未逐字节读）。
+- `test/`：`unit/helpers.mjs`、`unit/agent-http.test.mjs`、`unit/lmstudio.test.mjs`、`unit/powershell.test.mjs`、`unit/protocol.test.mjs`、`unit/skills.test.mjs`、`unit/streaming-budget.test.mjs`、`unit/tools.test.mjs`、`live-smoke.mjs`、`desktop-smoke.mjs`、`streaming-ui-smoke.mjs`。
+- 示例/文档/工作区：`examples/skills/weekly-review/SKILL.md`、`docs/LIVE_TEST_REPORT.md`、`workspace/README.md`、`workspace/notes.txt`；`docs/screenshots/*` 未作为图像打开。
+- 构建/仓库状态（只读）：`dist/BUILD-INFO.txt`、`dist/PotatoAgent/.build-stamp`、目录清单、`git status`/`git diff --stat`、测试声明计数与源码差异。未读取 `%LOCALAPPDATA%\PotatoAgent\data` 或任何用户私有数据目录；未写除本文件外的任何文件；未运行测试、构建、打包或启动服务。

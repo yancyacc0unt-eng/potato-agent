@@ -132,7 +132,7 @@ test('workspace-write auto-executes file tools, but PowerShell still waits for a
   assert.match(done.events.find((e) => e.id === step.id).result.modelContent, /auto\.txt/);
 });
 
-test('duplicate successful tool calls are intercepted without executing twice', async (t) => {
+test('repeated successful tool calls are allowed and count toward maxSteps', async (t) => {
   const h = await createHarness({ files: { 'a.txt': 'AAA' } });
   t.after(() => h.close());
   const thread = await createThread(h, 'workspace');
@@ -142,10 +142,12 @@ test('duplicate successful tool calls are intercepted without executing twice', 
   await send(h, thread.id, '读取 a.txt 并告诉我内容。');
   const done = await h.runtime.agent.waitForIdle(thread.id, { timeoutMs: 6000 });
   const tools = done.events.filter((e) => e.type === 'tool');
-  assert.equal(tools.length, 1, 'both repeated blocks in one reply and the later retry should not create steps');
-  assert.equal(tools[0].status, 'success');
+  assert.equal(tools.length, 3, 'both calls in the first reply and the later repeat must all execute');
+  assert.ok(tools.every((s) => s.status === 'success'));
+  assert.ok(tools.every((s) => s.name === 'Read'));
   assert.equal(h.lm.requests.length, 3);
   assert.match(done.events.at(-1).content, /AAA/);
+  assert.equal(done.events.some((e) => e.type === 'notice' && /重复|停止继续调用工具/.test(e.content)), false);
 });
 
 test('a known tool with bad arguments is reported back to the model as a failed step', async (t) => {
@@ -291,6 +293,12 @@ test('startup recovery cancels stale pending actions and never executes them', a
     status: 'awaiting_approval', requiresApproval: true, summary: '创建文件 old.txt', preview: null, result: null,
     error: null, createdAt: new Date().toISOString(), startedAt: null, finishedAt: null,
   });
+  thread.events.push({
+    id: 'evt_model_stream', type: 'model', turnId: 'turn_old', purpose: 'agent',
+    content: '部分输出', reasoning: '部分思考', finishReason: null, usage: null,
+    budget: { reasoning: 650, output: 650, request: 1300 }, durationMs: 0, streaming: true,
+    createdAt: new Date().toISOString(),
+  });
   thread.status = 'waiting_approval';
   thread.pendingStepId = 'step_old';
   thread.activeRunId = 'run_old';
@@ -303,6 +311,12 @@ test('startup recovery cancels stale pending actions and never executes them', a
     assert.equal(recovered.pendingStepId, null);
     assert.equal(recovered.activeRunId, null);
     assert.equal(recovered.events.find((e) => e.id === 'step_old').status, 'cancelled');
+    const interruptedModel = recovered.events.find((e) => e.id === 'evt_model_stream');
+    assert.equal(interruptedModel.streaming, false);
+    assert.equal(!!interruptedModel.cancelled, false);
+    assert.equal(interruptedModel.finishReason, 'interrupted');
+    assert.match(interruptedModel.error, /应用退出/);
+    assert.equal(interruptedModel.content, '部分输出');
     assert.ok(recovered.events.some((e) => e.type === 'notice' && /上次退出时任务被中断/.test(e.content)));
     assert.equal(fs.existsSync(path.join(workspaceDir, 'old.txt')), false);
   } finally {

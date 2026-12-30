@@ -148,7 +148,7 @@ export async function createRuntime({
     }
     if (patch.maxOutputTokens !== undefined) {
       const value = Number(patch.maxOutputTokens);
-      integerInRange(value, '最大回答 tokens', 64, 8192);
+      integerInRange(value, '单路最大 tokens', 64, 8192);
       next.maxOutputTokens = value;
     }
     if (patch.maxSteps !== undefined) {

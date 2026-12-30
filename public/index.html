@@ -219,7 +219,7 @@
           </div>
         </div>
 
-        <div id="timeline" class="timeline" aria-live="polite" hidden></div>
+        <div id="timeline" class="timeline" aria-live="off" hidden></div>
         <div id="typing-row" class="typing-row" hidden>
           <span class="avatar avatar-potato avatar-small" aria-hidden="true">
             <svg viewBox="0 0 48 48"><path class="logo-leaf" d="M25 14c-1-6 3-10 9-11 1 6-2 10-9 11Z"/><path class="logo-body" d="M25 12c9-3 17 3 17 12 0 9-9 15-19 15C12 39 5 32 6 22c1-8 9-12 19-10Z"/><circle class="logo-eye" cx="20" cy="23" r="1.7"/><circle class="logo-eye" cx="29" cy="22" r="1.7"/><path d="M22 28c1.5 1.5 3.5 1.5 5 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
@@ -227,6 +227,7 @@
           <span id="typing-text" class="typing-text">Potato 正在想下一步…</span>
           <span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>
         </div>
+        <div id="timeline-status" class="sr-only" role="status" aria-live="polite"></div>
       </section>
 
       <footer class="composer-shell">
@@ -375,7 +376,7 @@
         <div class="settings-section-head">
           <div>
             <h3>小模型节奏</h3>
-            <p>默认值适合 2B 级别模型；如果模型经常跑偏，可以进一步降低温度或步数。</p>
+            <p>默认值适合 2B 级别模型；思维链与最终回答的 token 上限分开计算。</p>
           </div>
         </div>
         <div class="settings-grid">
@@ -384,7 +385,7 @@
             <input id="setting-temperature" type="range" min="0" max="1" step="0.05" value="0.05">
           </label>
           <label class="field">
-            <span>最大回答 tokens</span>
+            <span>单路最大 tokens（思维链 / 输出各计）</span>
             <input id="setting-max-tokens" type="number" min="64" max="8192" step="1" value="650" required>
           </label>
           <label class="field">
@@ -392,6 +393,7 @@
             <input id="setting-max-steps" type="number" min="1" max="256" step="1" value="12" required>
           </label>
         </div>
+        <p class="field-help">思维链和最终输出分开统计并显示用量；单次请求按 2 × 该值申请总预算。LM Studio 只接受一个共享的 max_tokens，若某一侧超过单路预算，会占用另一侧额度并在卡片中提示。应用不再附加更小的 token 或字符截断；单轮步数只统计模型发起的工具调用，自动补读不占额度。</p>
       </section>
       <div class="settings-foot">
         <span id="settings-footnote" class="field-help">正在读取设置…</span>

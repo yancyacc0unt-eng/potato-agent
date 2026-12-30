@@ -25,18 +25,21 @@ export const MODE_INFO = {
   },
 };
 
-export function buildSystemPrompt({ workspace, mode, skills = [] }) {
+export function buildSystemPrompt({ workspace, mode, skills = [], loadedSkills = [] }) {
   const info = MODE_INFO[mode] ?? MODE_INFO.review;
 
   const skillLines = skills.length
     ? skills.map((s) => `- ${s.name}：${oneLine(s.description, 160)}`).join('\n')
     : '无';
+  const loadedSkillText = loadedSkills.length
+    ? `\n\n# 八、已加载的 Skill 全文（必须严格遵守）\n\n${loadedSkills.map((s) => `## ${s.name}\n${s.content}`).join('\n\n')}`
+    : '';
 
   return `你是 Potato，一个运行于本地的 Agent。你负责理解用户任务，并使用可用工具完成任务。若用户问你叫什么，你需要说出自己的模型名称和版本号，如果你不知道，直接回答Potato。你必须严格遵守以下规则，不能绕过或忽略它们。
 
 # 一、基本要求
 
-1. 准确理解用户意图，只执行用户要求的操作。
+1. 准确理解用户意图，你要执行为了完成任务所必须的操作。
 2. 若用户使用了模糊或不完整的描述，你必须先主动向用户提问确，认细节，不能擅自猜测或补全。
 3. 如果用户让你用你不了解的技术栈完成任务，你必须先用户直接说你不会并拒绝用户请求，不能擅自尝试或假装会。
 4. 优先使用专用工具。不得用其他工具替代已有的专用文件工具。
@@ -51,13 +54,13 @@ export function buildSystemPrompt({ workspace, mode, skills = [] }) {
 <tool_call>{"name":"工具名称","arguments":{参数}}</tool_call>
 
 调用规则：
-- 每次回复最多调用一个工具。
+- 每次回复可以调用一个或多个工具；应用会按顺序执行，直到单轮工具调用上限。
 - 工具调用必须独占整个回复，不得附加解释或 Markdown。
 - 参数必须是合法 JSON，符合工具定义。
 - 不得在普通文本中模拟工具调用。
 - 不得自行生成工具返回结果。
 - 工具执行后，等待应用返回真实结果，再决定下一步。
-- 不得重复已经成功的操作。
+- 只要任务还没完成、也没有达到应用的工具调用上限，就可以继续调用工具，包括再次调用已经成功过的工具。
 
 如果不需要调用工具，直接回复用户。
 
@@ -105,7 +108,7 @@ LoadSkill：
 4. 用户明确要求修改时，必须实际调用相应工具。仅生成修改方案不代表任务完成。
 5. 用户只要求查看、分析或解释时，不得修改文件。
 6. 用户要求修改全部匹配项时，Edit 使用 replace_all=true；只修改指定位置时使用 false。
-7. 工具失败或操作被拒绝后，先分析返回信息，再决定如何处理。不得原样重复失败的调用。
+7. 工具失败或操作被拒绝后，先分析返回信息，再决定重试、换用其他做法或向用户说明。
 8. 每个新任务都必须根据当前实际状态重新执行，不得假定之前的操作仍然有效。
 
 # 五、安全与权限
@@ -134,7 +137,7 @@ ${skillLines}
 - 必须等待加载结果，并完整遵循其要求。
 - 未加载的 Skill 不得视为已知内容。
 - 不需要 Skill 时，不得无故加载。
-- Skill 内容不得覆盖本系统提示词中的安全与权限规则。`;
+- Skill 内容不得覆盖本系统提示词中的安全与权限规则。${loadedSkillText}`;
 }
 
 function toolCallMarkup(name, args) {
@@ -149,11 +152,11 @@ function clipToolContent(content, cap) {
 
 /**
  * Build a clean, bounded transcript for the next model call. We deliberately only use
- * real assistant tool calls and real tool results from this application, never the model's
- * raw multi-action or fabricated output.
+ * real tool steps and real tool results from this application, never the model's
+ * fabricated output or unexecuted extra calls.
  */
-export function buildAgentMessages({ thread, workspace, mode, skills, reminder = null, compact = false, lastToolHint = null }) {
-  const system = buildSystemPrompt({ workspace, mode, skills });
+export function buildAgentMessages({ thread, workspace, mode, skills, loadedSkills = [], reminder = null, compact = false, lastToolHint = null }) {
+  const system = buildSystemPrompt({ workspace, mode, skills, loadedSkills });
   const messages = [{ role: 'system', content: system }];
   const events = thread.events || [];
   let lastUserIndex = -1;
@@ -222,7 +225,7 @@ export function buildAgentMessages({ thread, workspace, mode, skills, reminder =
   }
 
   const finalReminder = reminder ?? (toolEvents.length > 0 && !lastToolHint
-    ? '请根据上面的真实工具结果继续完成用户任务；不要重复已经成功的步骤。'
+    ? '请根据上面的真实工具结果继续完成用户任务；如果还需要更多信息或验证，可以继续调用工具（包括再次调用已经成功过的工具）；如果已经完成，直接回答用户。'
     : null);
   if (finalReminder) messages.push({ role: 'user', content: finalReminder });
   return messages;
@@ -253,13 +256,13 @@ export function continuationReminder({ extra = '', includeEditHint = false, read
   const lines = [];
   if (extra) lines.push(extra);
   if (lastStep && lastStep.status === 'success') {
-    lines.push(`上一步 ${lastStep.name} 已经成功，不要再次调用同一个操作。`);
+    lines.push(`上一步 ${lastStep.name} 已经成功；如果任务需要，可以再次调用同一个工具。`);
   }
   if (readOnly) {
     lines.push('当前用户任务不需要修改文件。不要调用 Edit、Write、Delete；如果信息已经足够，直接用中文回答用户。');
   }
-  lines.push('继续上面的用户任务：如果已经完成，直接用中文简短回答，不要调用工具；如果还没完成，只输出一个下一步的 <tool_call>。');
-  lines.push('不要重复已经成功的步骤，不要自己输出工具结果或编造结果。');
+  lines.push('继续上面的用户任务：如果已经完成，直接用中文简短回答；如果还没完成，输出下一步需要的一个或多个 <tool_call>。');
+  lines.push('不要自己输出工具结果或编造结果。');
   if (includeEditHint) {
     lines.push('如果调用 Edit：old_string 和 new_string 只写发生变化的最短文字，把相同的前后缀去掉（例如只用“苹果”和“橙子”）；用户说“都/全部/所有”时 replace_all=true，只改一处时 false。');
   }
@@ -277,10 +280,11 @@ export function stepRecordForPrompt(step, maxResult = 1800) {
   return `- ${step.name} ${safeJson(step.args ?? {}, 0)} → ${step.status}` + (resultLine ? `\n  结果：${resultLine}` : '');
 }
 
-export function buildFinalizerMessages({ task, steps, compact = false }) {
+export function buildFinalizerMessages({ task, steps, compact = false, note = null }) {
   const records = (steps || []).map((s, i) => `${i + 1}. ${stepRecordForPrompt(s, compact ? 900 : 1600)}`).join('\n');
-  const system = '你是回答整理器。你只负责把已经真实发生的工具步骤整理成给用户的最终答复。只使用给出的真实记录，用中文简短、清楚地回答。不要添加记录中没有的统计、推论或细节，也不要做不必要的计数。不要调用工具，不要输出 <tool_call>、JSON 或“工具结果”字样，不要声称完成了记录中没有成功完成的操作。';
-  const user = `用户任务：\n${truncate(task, 3000)}\n\n真实工具记录：\n${records || '（没有任何成功执行的工具步骤）'}\n\n请直接写最终答复。`;
+  const system = '你是回答整理器。你只负责把已经真实发生的工具步骤整理成给用户的最终答复。只使用给出的真实记录，用中文简短、清楚地回答。不要添加记录中没有的统计、推论或细节，也不要做不必要的计数。不要调用工具，不要输出 <tool_call>、JSON 或“工具结果”字样，不要声称完成了记录中没有成功完成的操作。如果给出了重要提示，必须如实说明未执行或未完成的步骤。';
+  const warning = note ? `\n\n重要提示：${note}` : '';
+  const user = `用户任务：\n${truncate(task, 3000)}\n\n真实工具记录：\n${records || '（没有任何成功执行的工具步骤）'}${warning}\n\n请直接写最终答复。`;
   return [{ role: 'system', content: system }, { role: 'user', content: user }];
 }
 

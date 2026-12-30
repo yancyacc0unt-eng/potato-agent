@@ -17,6 +17,9 @@
     draftMode: 'review',
     toolOverrides: {},
     modelOverrides: {},
+    modelAutoOpen: {},
+    animateNextTimeline: true,
+    lastAnnouncement: '',
     pendingDecisionStep: null,
     sending: false,
     cancelling: false,
@@ -144,6 +147,17 @@
 
   function isBusy(thread) {
     return !!thread && (thread.status === 'running' || thread.status === 'waiting_approval');
+  }
+
+  function hasStreamingModel(thread) {
+    return !!thread?.events?.some((ev) => ev.type === 'model' && ev.streaming);
+  }
+
+  function pollDelayFor(thread) {
+    if (!thread) return 650;
+    if (hasStreamingModel(thread)) return 120;
+    if (thread.status === 'running') return 250;
+    return 650;
   }
 
   function timeAgo(iso) {
@@ -393,7 +407,7 @@
     renderHeaderAndMode();
     renderTimeline();
     syncComposer();
-    if (isBusy(thread)) schedulePoll(650);
+    if (isBusy(thread)) schedulePoll(pollDelayFor(thread));
     else stopPolling();
   }
 
@@ -405,6 +419,8 @@
     state.modelOverrides = {};
     state.pendingDecisionStep = null;
     state.timelineKey = '';
+    state.animateNextTimeline = true;
+    state.lastAnnouncement = '';
     state.forceScroll = true;
     if (!fromInit) history.replaceState(null, '', '#new');
     closeSidebar();
@@ -422,12 +438,14 @@
       state.modelOverrides = {};
       state.pendingDecisionStep = null;
       state.timelineKey = '';
+      state.animateNextTimeline = true;
+      state.lastAnnouncement = '';
       state.forceScroll = true;
       upsertThreadSummary(res.thread);
       history.replaceState(null, '', `#${id}`);
       closeSidebar();
       renderAll();
-      if (isBusy(res.thread)) schedulePoll(300);
+      if (isBusy(res.thread)) schedulePoll(pollDelayFor(res.thread));
       if (!fromInit) window.setTimeout(() => $('prompt').focus(), 50);
     } catch (error) {
       showToast(error.message, 'error');
@@ -500,6 +518,7 @@
   async function decideApproval(stepId, approve) {
     const thread = state.currentThread;
     if (!thread || state.pendingDecisionStep) return;
+    stopPolling();
     state.pendingDecisionStep = stepId;
     state.toolOverrides[stepId] = true;
     renderTimeline();
@@ -609,11 +628,79 @@
 
   function timelineRenderKey(thread) {
     if (!thread) return 'draft';
-    return `${thread.id}|${thread.status}|${thread.pendingStepId || ''}|${JSON.stringify(state.toolOverrides)}|${JSON.stringify(state.modelOverrides)}|${JSON.stringify(state.pendingDecisionStep)}|${JSON.stringify(thread.events)}`;
+    // Streaming content/reasoning/duration updates are applied in place so the
+    // timeline never fades or loses focus during a live answer. Only structural
+    // changes trigger a full rebuild.
+    const events = thread.events.map((ev) => {
+      if (ev.type !== 'model') return ev;
+      const { content, reasoning, durationMs, ...stable } = ev;
+      return { ...stable, content: '', reasoning: '', durationMs: 0 };
+    });
+    return JSON.stringify({
+      id: thread.id,
+      status: thread.status,
+      pendingStepId: thread.pendingStepId || '',
+      toolOverrides: state.toolOverrides,
+      modelOverrides: state.modelOverrides,
+      pendingDecisionStep: state.pendingDecisionStep,
+      events,
+    });
+  }
+
+  function scrollTimelineToBottom() {
+    const scroller = $('chat-scroll');
+    window.requestAnimationFrame(() => {
+      if (typeof scroller.scrollTo === 'function') scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'instant' });
+      else scroller.scrollTop = scroller.scrollHeight;
+    });
+  }
+
+  function setTimelineScroll(top) {
+    const scroller = $('chat-scroll');
+    if (typeof scroller.scrollTo === 'function') scroller.scrollTo({ top, behavior: 'instant' });
+    else scroller.scrollTop = top;
+  }
+
+  function captureTimelineFocus() {
+    const active = document.activeElement;
+    if (!active || !$('timeline').contains(active)) return null;
+    for (const attr of ['data-model-toggle', 'data-tool-toggle', 'data-approve', 'data-reject']) {
+      const value = active.getAttribute(attr);
+      if (value) return `[${attr}="${CSS.escape(value)}"]`;
+    }
+    return null;
+  }
+
+  function restoreTimelineFocus(selector) {
+    if (!selector) return;
+    const target = $('timeline').querySelector(selector);
+    if (target) target.focus({ preventScroll: true });
+  }
+
+  function announceThreadState(thread) {
+    if (!thread || !$('timeline-status')) return;
+    let message = '';
+    if (hasStreamingModel(thread)) {
+      message = '模型开始输出';
+    } else if (thread.status === 'error') {
+      message = '模型输出出错';
+    } else {
+      const last = thread.events[thread.events.length - 1];
+      if (last?.type === 'assistant') message = '模型输出完成';
+      else if (last?.type === 'notice' && /任务已停止/.test(last.content || '')) message = '任务已停止';
+    }
+    if (!message || message === state.lastAnnouncement) return;
+    state.lastAnnouncement = message;
+    $('timeline-status').textContent = message;
   }
 
   function renderTimeline() {
     const thread = state.currentThread;
+    if (thread) {
+      for (const ev of thread.events) {
+        if (ev.type === 'model' && ev.streaming) state.modelAutoOpen[ev.id] = true;
+      }
+    }
     const hasEvents = !!(thread && thread.events.length > 0);
     $('welcome').hidden = hasEvents;
     $('timeline').hidden = !hasEvents;
@@ -621,34 +708,57 @@
     const showTyping = thread?.status === 'running';
     typing.hidden = !showTyping;
     if (showTyping) {
+      const streamingModel = [...thread.events].reverse().find((e) => e.type === 'model' && e.streaming);
       const last = [...thread.events].reverse().find((e) => e.type === 'tool');
-      if (last && last.status === 'running') {
+      if (streamingModel) {
+        $('typing-text').textContent = 'Potato 正在一边生成一边显示输出…';
+      } else if (last && last.status === 'running') {
         $('typing-text').textContent = `正在执行 ${TOOL_META[last.name]?.label || last.name}…`;
       } else {
         $('typing-text').textContent = 'Potato 正在想下一步…';
       }
     }
+    announceThreadState(thread);
 
     const key = timelineRenderKey(thread);
-    if (key === state.timelineKey) {
-      if (thread && thread.status === 'running') $('typing-row').hidden = false;
-      return;
-    }
-    state.timelineKey = key;
-
     if (!hasEvents) {
-      $('timeline').innerHTML = '';
+      if (key !== state.timelineKey) {
+        state.timelineKey = key;
+        $('timeline').innerHTML = '';
+        $('timeline').classList.remove('no-entry-anim');
+      }
       return;
     }
+
     const scroller = $('chat-scroll');
+    if (key === state.timelineKey) {
+      // Same structure: update only the live model cards, leaving the rest of
+      // the DOM (hover/focus/scroll state) untouched.
+      const wasNearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 150;
+      syncLiveModelCards(thread);
+      if (state.forceScroll || wasNearBottom) {
+        state.forceScroll = false;
+        scrollTimelineToBottom();
+      }
+      return;
+    }
+
     const previousTop = scroller.scrollTop;
     const wasNearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 150;
+    const focusSelector = captureTimelineFocus();
+    // Never animate a live/active task: a streaming card must be readable
+    // immediately, and re-toggling it while output is growing must not fade.
+    const animate = state.animateNextTimeline && thread.status !== 'running' && thread.status !== 'waiting_approval';
+    state.animateNextTimeline = false;
+    $('timeline').classList.toggle('no-entry-anim', !animate);
     $('timeline').innerHTML = thread.events.map((ev) => renderEvent(ev, thread)).join('');
+    state.timelineKey = key;
+    restoreTimelineFocus(focusSelector);
     if (state.forceScroll || wasNearBottom) {
       state.forceScroll = false;
-      window.requestAnimationFrame(() => { scroller.scrollTop = scroller.scrollHeight; });
+      scrollTimelineToBottom();
     } else {
-      scroller.scrollTop = previousTop;
+      setTimelineScroll(previousTop);
     }
   }
 
@@ -686,70 +796,177 @@
 
   function isModelOpen(ev) {
     if (Object.prototype.hasOwnProperty.call(state.modelOverrides, ev.id)) return !!state.modelOverrides[ev.id];
-    return false;
+    return !!ev.streaming || !!state.modelAutoOpen[ev.id];
   }
 
-  function renderModelEvent(ev) {
+  function modelStatsText(ev) {
+    const reasoning = String(ev.reasoning ?? '').trim();
+    const content = String(ev.content ?? '').trim();
+    const stats = [];
+    if (reasoning) stats.push(`思维链 ${reasoning.length.toLocaleString('zh-CN')} 字符`);
+    if (content) stats.push(`输出 ${content.length.toLocaleString('zh-CN')} 字符`);
+    const duration = formatDurationMs(ev.durationMs);
+    if (duration) stats.push(`用时 ${duration}`);
+    return stats.join(' · ');
+  }
+
+  function modelPreviewText(ev) {
+    return oneLinePreview(String(ev.reasoning ?? '').trim() || String(ev.content ?? '').trim(), 140);
+  }
+
+  function modelBodySignature(ev) {
+    const reasoning = String(ev.reasoning ?? '').trim();
+    const content = String(ev.content ?? '').trim();
+    const cancelled = !!ev.cancelled || ev.finishReason === 'cancelled';
+    const failed = !!ev.error && !cancelled;
+    return [
+      reasoning.length > 0 ? 1 : 0,
+      content.length > 0 ? 1 : 0,
+      ev.streaming ? 1 : 0,
+      cancelled ? 1 : 0,
+      failed ? 1 : 0,
+      ev.finishReason || '',
+      Array.isArray(ev.budgetExceeded) ? ev.budgetExceeded.join(',') : '',
+    ].join('|');
+  }
+
+  function modelBodyHtml(ev) {
     const reasoning = String(ev.reasoning ?? '').trim();
     const content = String(ev.content ?? '').trim();
     const hasReasoning = reasoning.length > 0;
     const hasContent = content.length > 0;
-    const open = isModelOpen(ev);
-    const purposeLabel = MODEL_PURPOSE_LABEL[ev.purpose] || '';
-    const stats = [];
-    if (hasReasoning) stats.push(`思维链 ${reasoning.length.toLocaleString('zh-CN')} 字符`);
-    if (hasContent) stats.push(`输出 ${content.length.toLocaleString('zh-CN')} 字符`);
-    const duration = formatDurationMs(ev.durationMs);
-    if (duration) stats.push(`用时 ${duration}`);
-    const preview = oneLinePreview(reasoning || content, 140);
-    const bodyId = `model-body-${ev.id}`;
+    const streaming = !!ev.streaming;
+    const cancelled = !!ev.cancelled || ev.finishReason === 'cancelled';
+    const failed = !!ev.error && !cancelled;
+    const budget = ev.budget && typeof ev.budget === 'object' ? ev.budget : {};
 
     const sections = [];
     if (hasReasoning) {
       sections.push(`<div class="model-section">
-        <div class="model-section-head"><span class="detail-label">思维链</span><span class="model-section-meta">${reasoning.length.toLocaleString('zh-CN')} 字符</span></div>
+        <div class="model-section-head"><span class="detail-label">思维链</span><span class="model-section-meta" data-model-count="reasoning">${reasoning.length.toLocaleString('zh-CN')} 字符</span></div>
         <pre class="model-thought">${escapeHtml(reasoning)}</pre>
       </div>`);
     }
     if (hasContent) {
       sections.push(`<div class="model-section${hasReasoning ? ' model-section-gap' : ''}">
-        <div class="model-section-head"><span class="detail-label">模型输出（不含思维链）</span><span class="model-section-meta">${content.length.toLocaleString('zh-CN')} 字符</span></div>
+        <div class="model-section-head"><span class="detail-label">模型输出（不含思维链）</span><span class="model-section-meta" data-model-count="content">${content.length.toLocaleString('zh-CN')} 字符</span></div>
         <pre class="code-block model-raw">${escapeHtml(content)}</pre>
       </div>`);
     }
-    if (!hasReasoning && !hasContent) {
+    if (streaming && !hasReasoning && !hasContent) {
+      sections.push('<p class="model-waiting"><span class="spinner" aria-hidden="true"></span><span>模型正在思考，等待第一段输出…</span></p>');
+    } else if (streaming && hasReasoning && !hasContent) {
+      sections.push('<p class="model-waiting model-section-gap"><span class="spinner" aria-hidden="true"></span><span>思维链正在输出，等待正文…</span></p>');
+    } else if (!streaming && !hasReasoning && !hasContent) {
       sections.push('<p class="model-empty">模型这次没有返回任何文本内容。</p>');
     }
-    if (ev.finishReason === 'length') {
-      sections.push(`<p class="model-truncated">${icon('alert')}<span>输出已达到 token 上限，内容可能被截断。</span></p>`);
+    if (failed) {
+      sections.push(`<p class="model-error">${icon('alert')}<span>模型输出失败：${escapeHtml(ev.error)}</span></p>`);
     }
-    const footer = [];
-    if (ev.finishReason) footer.push(`结束原因：${ev.finishReason}`);
-    const completionTokens = Number(ev.usage?.completionTokens) || 0;
-    if (completionTokens > 0) footer.push(`输出 tokens：${completionTokens.toLocaleString('zh-CN')}`);
-    const footerHtml = footer.length ? `<div class="model-foot">${escapeHtml(footer.join(' · '))}</div>` : '';
+    if (cancelled) {
+      sections.push(`<p class="model-note">${icon('info')}<span>已手动停止输出；以上是停止前收到的内容。</span></p>`);
+    }
+    if (ev.finishReason === 'length' && !cancelled) {
+      const limit = Number.isFinite(Number(budget.request)) ? `（合计 ${Number(budget.request).toLocaleString('zh-CN')} tokens）` : '';
+      sections.push(`<p class="model-truncated">${icon('alert')}<span>已达到本次请求的 token 上限${limit}，模型输出可能不完整。</span></p>`);
+    }
+    if (Array.isArray(ev.budgetExceeded) && ev.budgetExceeded.length) {
+      const labels = ev.budgetExceeded.map((key) => (key === 'reasoning' ? '思维链' : '输出')).join(' 和 ');
+      sections.push(`<p class="model-note">${icon('alert')}<span>${escapeHtml(labels)}超过单路预算，占用了本次请求的共享额度。</span></p>`);
+    }
 
-    return `<article class="event event-model" data-event-id="${escapeHtml(ev.id)}">
-      <div class="model-card${open ? ' open' : ''}">
+    const footer = [];
+    if (streaming) footer.push('正在流式输出');
+    const reasoningTokens = ev.usage?.reasoningTokens;
+    const outputTokens = ev.usage?.outputTokens;
+    const hasSplitTokens = (typeof reasoningTokens === 'number' && Number.isFinite(reasoningTokens))
+      || (typeof outputTokens === 'number' && Number.isFinite(outputTokens));
+    if (typeof reasoningTokens === 'number' && Number.isFinite(reasoningTokens)) {
+      footer.push(`思维链 tokens：${reasoningTokens.toLocaleString('zh-CN')}${Number.isFinite(Number(budget.reasoning)) && Number(budget.reasoning) > 0 ? ` / ${Number(budget.reasoning).toLocaleString('zh-CN')}` : ''}`);
+    }
+    if (typeof outputTokens === 'number' && Number.isFinite(outputTokens)) {
+      footer.push(`输出 tokens：${outputTokens.toLocaleString('zh-CN')}${Number.isFinite(Number(budget.output)) && Number(budget.output) > 0 ? ` / ${Number(budget.output).toLocaleString('zh-CN')}` : ''}`);
+    }
+    const completionTokens = Number(ev.usage?.completionTokens) || 0;
+    if (!hasSplitTokens && completionTokens > 0) footer.push(`总输出 tokens（未分项）：${completionTokens.toLocaleString('zh-CN')}`);
+    if (ev.finishReason) footer.push(`结束原因：${ev.finishReason}`);
+    const footerHtml = footer.length ? `<div class="model-foot">${escapeHtml(footer.join(' · '))}</div>` : '';
+    return `${sections.join('')}${footerHtml}`;
+  }
+
+  function renderModelEvent(ev) {
+    const reasoning = String(ev.reasoning ?? '').trim();
+    const hasReasoning = reasoning.length > 0;
+    const streaming = !!ev.streaming;
+    const cancelled = !!ev.cancelled || ev.finishReason === 'cancelled';
+    const open = isModelOpen(ev);
+    const purposeLabel = MODEL_PURPOSE_LABEL[ev.purpose] || '';
+    const statsText = modelStatsText(ev);
+    const previewText = modelPreviewText(ev);
+    const bodyId = `model-body-${ev.id}`;
+    const bodySig = modelBodySignature(ev);
+
+    return `<article class="event event-model" data-event-id="${escapeHtml(ev.id)}" data-model-body-sig="${escapeHtml(bodySig)}">
+      <div class="model-card${open ? ' open' : ''}${streaming ? ' streaming' : ''}${cancelled ? ' cancelled' : ''}">
         <button class="model-head" type="button" data-model-toggle="${escapeHtml(ev.id)}" aria-expanded="${open ? 'true' : 'false'}" aria-controls="${escapeHtml(bodyId)}">
           <span class="model-icon" aria-hidden="true">${icon('thought')}</span>
           <span class="model-title-wrap">
             <span class="model-title-line">
               <span class="model-name">模型输出</span>
-              ${hasReasoning ? '<span class="model-reasoning-badge">思维链</span>' : ''}
+              ${streaming ? '<span class="model-live"><i></i>输出中</span>' : ''}
+              <span class="model-reasoning-badge"${hasReasoning ? '' : ' hidden'}>思维链</span>
               ${purposeLabel ? `<span class="model-purpose">${escapeHtml(purposeLabel)}</span>` : ''}
-              <span class="model-stats">${escapeHtml(stats.join(' · '))}</span>
+              <span class="model-stats">${escapeHtml(statsText)}</span>
             </span>
-            ${preview ? `<span class="model-preview">${escapeHtml(preview)}</span>` : ''}
+            <span class="model-preview"${previewText ? '' : ' hidden'}>${escapeHtml(previewText)}</span>
           </span>
           <span class="model-chevron" aria-hidden="true">${icon('chevron')}</span>
         </button>
-        <div class="model-body" id="${escapeHtml(bodyId)}">
-          ${sections.join('')}
-          ${footerHtml}
-        </div>
+        <div class="model-body" id="${escapeHtml(bodyId)}">${modelBodyHtml(ev)}</div>
       </div>
     </article>`;
+  }
+
+  function syncLiveModelCards(thread) {
+    const articles = [...$('timeline').querySelectorAll('.event-model')];
+    for (const ev of thread.events) {
+      if (ev.type !== 'model') continue;
+      const article = articles.find((node) => node.dataset.eventId === ev.id);
+      if (!article) continue;
+      const statsEl = article.querySelector('.model-stats');
+      const statsText = modelStatsText(ev);
+      if (statsEl && statsEl.textContent !== statsText) statsEl.textContent = statsText;
+      const previewText = modelPreviewText(ev);
+      const previewEl = article.querySelector('.model-preview');
+      if (previewEl) {
+        if (previewEl.textContent !== previewText) previewEl.textContent = previewText;
+        previewEl.hidden = !previewText;
+      }
+      const badge = article.querySelector('.model-reasoning-badge');
+      if (badge) badge.hidden = !String(ev.reasoning ?? '').trim();
+      const body = article.querySelector('.model-body');
+      if (!body) continue;
+      const sig = modelBodySignature(ev);
+      if (article.dataset.modelBodySig !== sig) {
+        body.innerHTML = modelBodyHtml(ev);
+        article.dataset.modelBodySig = sig;
+        continue;
+      }
+      const reasoning = String(ev.reasoning ?? '').trim();
+      const content = String(ev.content ?? '').trim();
+      if (reasoning) {
+        const pre = body.querySelector('.model-thought');
+        if (pre && pre.textContent !== reasoning) pre.textContent = reasoning;
+        const meta = body.querySelector('[data-model-count="reasoning"]');
+        if (meta) meta.textContent = `${reasoning.length.toLocaleString('zh-CN')} 字符`;
+      }
+      if (content) {
+        const pre = body.querySelector('.model-raw');
+        if (pre && pre.textContent !== content) pre.textContent = content;
+        const meta = body.querySelector('[data-model-count="content"]');
+        if (meta) meta.textContent = `${content.length.toLocaleString('zh-CN')} 字符`;
+      }
+    }
   }
 
   function toolSubject(ev) {
@@ -1283,7 +1500,7 @@
     if (!baseUrl) { showToast('请填写 LM Studio 地址。', 'error'); return; }
     if (!model) { showToast('请选择一个模型，或先点击“刷新模型列表”。', 'error'); return; }
     if (!workspace) { showToast('请填写工作区目录。', 'error'); return; }
-    if (!Number.isInteger(maxOutputTokens) || maxOutputTokens < 64 || maxOutputTokens > 8192) { showToast('最大回答 tokens 必须是 64–8192 的整数。', 'error'); return; }
+    if (!Number.isInteger(maxOutputTokens) || maxOutputTokens < 64 || maxOutputTokens > 8192) { showToast('单路最大 tokens 必须是 64–8192 的整数。', 'error'); return; }
     if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 256) { showToast('单轮最多工具步数必须是 1–256 的整数。', 'error'); return; }
     btn.disabled = true;
     const oldText = btn.textContent;
