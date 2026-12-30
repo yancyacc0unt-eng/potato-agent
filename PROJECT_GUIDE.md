@@ -2,9 +2,9 @@
 
 > 本文是给开发者看的项目手册，不是快速上手 README。它说明当前工作区的真实实现、模块边界、数据协议、测试与已知限制。
 >
-> **文档基线：2026-12-30 的当前工作区（包含尚未提交的改动）。** 磁盘上的源码已完成一轮以 SSE 流式输出为中心的重大改造：LM Studio 流式返回、独立的 `model` 事件、思维链与正文分离、实时 UI、单路 token 预算、一次回复多个工具调用、允许重复调用、成功写文件后不再自动收尾，以及加载 Skill 后当前轮后续系统提示注入全文。本文以这些当前源码为准，不以 `git HEAD`、旧 README 段落或历史测试报告为准。
+> **文档基线：2026-12-30 的当前工作区源码。** 源码已完成一轮以 SSE 流式输出为中心的重大改造：LM Studio 流式返回、独立的 `model` 事件、思维链与正文分离、实时 UI、单路 token 预算、一次回复多个工具调用、允许重复调用、成功写文件后不再自动收尾，以及加载 Skill 后当前轮后续系统提示注入全文。本文以磁盘上的当前源码为准，不以旧 README 段落、历史测试报告或早期构建产物为准；编写期间其他协作者可能继续提交代码或重建产物，以你阅读时的源码和构建信息为准。
 >
-> **验证范围：** 按本次文档任务要求，只创建了本文件；没有运行 `npm test`、构建、打包或启动服务，也没有读取 `%LOCALAPPDATA%\PotatoAgent\data` 等用户私有数据。文中的“52 项测试”是 `test/unit` 中测试声明的数量（README 记载其通过），不是本次文档工作重新执行的结果。
+> **验证范围：** 按本次文档任务要求，只创建了本文件；没有运行 `npm test`、构建、打包或启动服务，也没有读取 `%LOCALAPPDATA%\PotatoAgent\data` 等用户私有数据。文中的“52 项测试”是 `test/unit` 中测试声明的数量（README 当前也列出 52 项），不是本次文档工作重新执行或确认全部通过的结果。
 
 ## 目录
 
@@ -79,7 +79,7 @@ Potato Agent 是一个**本地运行、权限感知的 Agent 工作台**，默�
 - 每次模型调用先创建一条 `type: "model"` 事件，边接收边更新 `content` / `reasoning` / `durationMs`；结束时写入 `finishReason`、`usage`、`streaming: false` 等。
 - 思维链来自专用字段和/或内联 `<think>` 块，和正文分开显示；默认不把模型自己上一轮的思维链或原始输出回传给下一轮模型。
 - `maxOutputTokens` 是单路预算目标，不是硬隔离：请求 `max_tokens = 2 × maxOutputTokens`，思维链与输出按 LM Studio 返回的 usage 分项统计；某一路超过单路值时写 `budgetExceeded` 并在卡片提示。LM Studio 的 OpenAI 兼容接口只有共享 `max_tokens`。
-- 不再以 320/500 tokens 或 2500/3000/6000 字符截断模型输出；模型输出卡片也不再限制最大高度。仍有历史、工具结果、文件读取等独立字符预算限制（见 §6.6 和 §11）。
+- 不再以 320/500 tokens 或 2500/3000/6000 字符截断模型输出；模型输出卡片也不再限制最大高度。仍有历史、工具结果、文件读取等独立字符预算限制（见 §6.7 和 §11）。
 - 一次模型回复中的多个 `<tool_call>` 会按顺序全部执行；每个模型发起的工具调用都计入 `maxSteps`，包括重复成功、重复失败、准备失败、被拒绝、被拦截和 `LoadSkill`。自动补读是 harness 步骤，不占 `maxSteps`。
 - 重复成功/失败工具调用不再按签名拦截；`callSignature()` 仍在 `tools.mjs` 导出并有一个单元测试，但 Agent 已不调用它。`maxSteps`、用户停止或模型自行结束才是停止条件。
 - `Write`、`Edit`、`Delete` 成功后不再自动结束本轮；模型可以继续读取核对、再次修改或直接汇报。能否继续由模型决定，达到 `maxSteps` 或格式异常时才走 finalizer。
@@ -127,7 +127,7 @@ Potato Agent 是一个**本地运行、权限感知的 Agent 工作台**，默�
 
 ### 2.2 操作系统的要求
 
-- 主要支持 Windows 10/11：PowerShell 工具、`taskkill.exe` 进程树终止与 WebView2 桌面壳都是 Windows 向。Node 后端在非 Windows 上仍能启动并使用大部分文件工具，但 PowerShell 工具与桌面壳的完整行为未作为受支持目标。
+- 主要支持 Windows 10/11：PowerShell 工具、`taskkill.exe` 进程树终止与 WebView2 桌面壳都面向 Windows。Node 后端在非 Windows 上仍能启动并使用大部分文件工具，但 PowerShell 工具与桌面壳的完整行为未作为受支持目标。
 - PowerShell 工具要求 Windows PowerShell 5.1 的解析器与 `powershell.exe`；不依赖 PowerShell 7 的 `pwsh`。
 - 桌面版是 win-x64 自包含宿主；目标机器若是 ARM64 或 32 位 Windows，不能直接使用当前发布物。
 - 只运行已打包的 `dist/PotatoAgent/PotatoAgent.exe` 或解压后的 ZIP，不需要本机安装 Node.js 或 .NET；仍需要 WebView2 Runtime（Windows 11 通常自带）与 LM Studio。
@@ -232,7 +232,7 @@ potato-agent/
 │
 ├─ data/                              # 运行时生成（忽略）；源码模式 state.json、skills/（初始通常不存在）
 ├─ build/                             # 构建中间产物（忽略）；build/desktop/publish 等
-└─ dist/                              # 构建成品（忽略）；当前存在但早于本轮未提交源码，详见 §10
+└─ dist/                              # 构建成品（忽略）；当前存在但早于本轮源码，详见 §10
 ```
 
 ### 3.2 逐目录职责速览
@@ -319,10 +319,10 @@ flowchart LR
 以“人工审查模式下修改一个文件”为例：
 
 1. 用户点击发送。前端若处于草稿状态，先 `POST /api/threads`，再 `POST /api/threads/:id/messages`；否则直接发消息。
-2. `AgentService.sendMessage()` 校验线程非忙、内容非空且 ≤8,000 字符、工作区存在；写入 `user` 事件；首条用户消息自动生成标题（最多 26 个字符，超出用 `…`）；将线程置为 `running`、清除旧错误，创建 `run` 并放入 `active`，**先 `store.save()`**，然后才异步启动 `_runTurn()`。
-3. HTTP 返回 **202** 与当前 `thread` 快照（此时通常只有用户消息、状态 `running`；模型调用可能已经并发开始，取决于事件循环调度）。前端 `applyThread()` 立刻渲染并开始轮询。
-4. `_runTurn()` 构造干净的消息（系统提示 + 历史 + 当前用户 + 当前轮真实工具记录），调用 `_chat()`。
-5. `_chat()` 先向线程推入一条 `type: "model"`、`streaming: true` 的事件并保存；随后 `chatCompletion()` 向 LM Studio 发 SSE 请求。每个有效增量同时更新内存中的 `model` 事件；`onProgress` 中距上次保存 ≥120 ms 就执行 `store.save()`。
+2. `AgentService.sendMessage()` 校验线程非忙、内容非空且 ≤8,000 字符、工作区存在；写入 `user` 事件；首条用户消息自动生成标题（最多 26 个字符，超出用 `…`）；将线程置为 `running`、清除旧错误，创建 `run` 并放入 `active`，**先 `store.save()`**。随后它调用 `_runTurn(...)` 但不 `await`。
+3. **同步执行到第一个 `await` 之前**：`_runTurn()` 构造干净消息（系统提示 + 历史 + 当前用户 + 当前轮真实工具记录）并进入 `_chat()`；`_chat()` 推入 `type:"model"`、`streaming:true` 的事件、再次保存，并调用 `chatCompletion()` 发起 fetch。之后控制权回到 `sendMessage()`。
+4. HTTP 返回 **202** 与当前 `thread` 快照。**该快照通常已包含用户事件和刚创建的空 `model` 事件（`streaming:true`），而不只是用户消息**；若连接极快，首段增量甚至可能已在响应前到达，但通常仍为空。前端 `applyThread()` 立刻渲染并开始轮询。
+5. `_chat()` 的 `onProgress` 随 SSE 增量更新内存中的 `model` 事件；距上次保存 ≥120 ms 就执行 `store.save()`。
 6. 流结束，`_chat()` 写入最终的 `content`/`reasoning`/`finishReason`/`usage`/`budgetExceeded`/`durationMs`，把 `streaming` 设为 `false`，保存。
 7. `_runTurn()` 用 `parseModelOutput(result.text)` 解析正文中的 `<tool_call>`。若请求修改文件，进入工具准备流程。
 8. 工具 `prepare()` 得到预览；Agent 推入 `type: "tool"`、`status: "awaiting_approval"` 事件，把线程状态设为 `waiting_approval` 并记录 `pendingStepId`；`_waitForApproval()` 等待 Promise。
@@ -369,11 +369,11 @@ stateDiagram-v2
 
 ### 4.5 持久化、取消与重启恢复
 
-- **保存时机**：创建线程、发用户消息、入队 `model` 事件后、每次 120 ms 节流的生成进度、完成后、每个工具步骤开始/结束、审批决策、设置更新、模式/标题修改、Skills 变更、AutoRead/notice 等关键点。`StateStore.save()` 先把完整状态写到同目录临时文件（`state.json.<pid>.<random>.tmp`），再 `renameSync` 覆盖；不是 append-only WAL。
+- **保存时机**：创建线程、发用户消息、入队 `model` 事件后、按约 120 ms 节流保存生成进度、完成后、每个工具步骤开始/结束、审批决策、设置更新、模式/标题修改、AutoRead/notice 等关键点。`StateStore.save()` 先把完整状态写到同目录临时文件（`state.json.<pid>.<random>.tmp`），再 `renameSync` 覆盖；不是 append-only WAL。Skills 不写 state，而是单独原子写 `SKILL.md`。
 - **进程内正在运行的任务不持久化恢复**：`active` Map、`AbortController`、`approvalResolvers` 只存在于内存。`Thread.activeRunId` 仅用于诊断/状态字段，不用于重启续跑。
 - **启动恢复**（`AgentService._recoverStaleRuns()`，构造时调用）：只对 `status` 为 `running` 或 `waiting_approval` 的线程执行：
   - 清空该线程 `activeRunId`、`pendingStepId`；
-  - 把 `turnId` 属于旧轮、状态为 `awaiting_approval` 或 `running` 的工具步骤改成 `cancelled`，写 `finishedAt`、`error: "应用退出，操作未执行"` 和失败 `result`；
+  - 把该线程中状态为 `awaiting_approval` 或 `running` 的工具步骤改成 `cancelled`，写 `finishedAt`、`error: "应用退出，操作未执行"` 和失败 `result`（不按 `turnId` 过滤，因为忙碌线程中只有旧轮步骤可能处于这些状态）；
   - 把仍为 `streaming` 的 `model` 事件关闭：`streaming: false`、`finishReason` 缺省为 `interrupted`、`error: "应用退出，输出被中断"`、按 `createdAt` 到当前时间估算 `durationMs`；
   - 线程置 `idle`、`lastError: null`，追加一条 `warn` notice：“应用上次退出时任务被中断；未完成的操作没有自动执行，等待确认的操作也已取消。”；
   - 保存。若线程原本不是忙碌状态，只清 `activeRunId`/`pendingStepId`，不追加 notice。
@@ -513,7 +513,7 @@ Token 是每次运行时随机生成的 48 位十六进制串（或测试传入�
 |---|---|
 | `baseUrl` | `normalizeBaseUrl()`：合法 http/https、无用户名密码、无 query/hash；去掉尾部 `/`，保留路径前缀；错误转 `SettingsError`（400）。 |
 | `model` | 非空字符串，trim 后 ≤200 字符。 |
-| `workspace` | 必须为已存在目录的绝对路径；解析 realpath；不得是应用数据目录或其**包含数据目录**的上级；不得落在受保护的系统/用户目录（见 §5.8）。返回 realpath。切换时与旧工作区做小写比较，变化才清空所有线程 `knownFiles` 并给所有线程追加一条 notice。 |
+| `workspace` | 必须为已存在目录的绝对路径；解析 realpath；不得等于应用数据目录，也不得是**包含应用数据目录**的目录（包括其任意上级；由 `isWithin(real, dataReal)` 检查）；不得落在受保护的系统/用户目录（见 §5.8）。返回 realpath。切换时与旧工作区做小写比较，变化才清空所有线程 `knownFiles` 并给所有线程追加一条 notice。 |
 | `temperature` | 数值化后必须有限且在 0–1；四舍五入到两位小数。 |
 | `maxOutputTokens` | 整数，64–8192。只改单路预算目标（请求为 2×）。 |
 | `maxSteps` | 整数，1–256。 |
@@ -540,7 +540,7 @@ Token 是每次运行时随机生成的 48 位十六进制串（或测试传入�
 }
 ```
 
-读取进度用 `GET /api/threads/:id`；`thread.events` 里会出现 `model`（含 `streaming`、`content`、`reasoning`、`usage`、`budget`）和 `tool`（含 `status`、`preview`、`result`）事件。HTTP 响应没有“增量补丁”接口，始终返回整条线程。
+读取进度用 `GET /api/threads/:id`；`thread.events` 里会出现 `model`（含 `streaming`、`content`、`reasoning`、`usage`、`budget`）和 `tool`（含 `status`、`preview`、`result`）事件。HTTP 响应没有“增量补丁”接口，始终返回整条线程。上面的 202 示例只列了用户事件用于强调 `content` 形状；**真实 202 响应通常已经含有一条空的 streaming `model` 事件**，因为 `_runTurn()` 在返回响应前已同步执行到首个 await。
 
 ### 5.3 Agent 执行循环（`src/agent.mjs`）
 
@@ -621,9 +621,9 @@ _runTurn(thread, run):
 2. Agent 若此前没尝试过同一 `工具名:路径`（键为 `${name}:${file_path.toLowerCase()}`），先调用 `_autoReadForModify()`：按当前权限模式对同一路径执行一次普通 `Read`（`offset:1, limit:120`）。**即使该模式是 trusted，也走同样的 Read 准备/路径校验。**
 3. 自动 Read 被记录为一条普通 `tool` 事件，`name:"Read"`、`auto:true`、`requiresApproval:false`、`startedAt/finishedAt` 齐全；成功后追加 `info` notice“已自动读取 …，供修改前检查。”，并且**不增加 `stepsUsed`**。
 4. 如果自动 Read 成功，Agent 立即用原参数**重新 `prepare()` 原来的修改调用**，继续审批/执行；这样不需要模型再复述一次调用。自动 Read 的 `rememberFile()` 已使文件的哈希成为“已读”，所以先读后改校验能通过。
-5. 如果自动 Read 失败，原修改调用不会执行；Agent 把 auto Read 的失败结果与续写提示交给模型，继续循环（这次失败也不计 `stepsUsed`，因为没有模型发起的工具步骤执行）。
-6. 同一 `工具:路径` 在一次“自动补读尝试集合”中只做一次；当有模型发起的步骤实际执行后，`autoReadTried.clear()` 清空该集合。如果路径本身不存在/目录/被路径策略拒绝，自动 Read 返回失败，原调用随后仍会作为一个失败/拦截步骤计入步数。
-7. 自动补读只针对“先读后改”类错误；参数缺失、路径越界、内容超限等不会触发自动补读。
+5. 如果自动 Read 已执行但失败（例如文件在期间变成二进制/非 UTF-8），原修改调用不会执行；Agent 把 auto Read 的失败结果与续写提示交给模型，继续循环（auto Read 不计 `stepsUsed`，原修改调用此时也不会立即生成单独步骤）。
+6. 如果自动 Read 在准备阶段就无法开始（路径不存在、目录、越界被拒等），`_autoReadForModify()` 返回 `null`，不会产生 auto Read 步骤；随后原修改调用仍按它自己的 `prepare()` 错误处理，生成失败/拦截步骤并计步。
+7. 同一 `工具:路径` 在一次“自动补读尝试集合”中只做一次；当有模型发起的步骤实际执行后，`autoReadTried.clear()` 清空该集合。自动补读只针对“先读后改”类错误；参数缺失、路径越界、内容超限等不会触发自动补读。
 
 #### 5.3.5 `replace_all` 自动纠正
 
@@ -637,7 +637,7 @@ _runTurn(thread, run):
 
 #### 5.3.6 格式/解析重试与伪造执行拦截
 
-- `formatRetries` 在成功归一化一批工具调用后归零，在执行/处理任意模型工具步骤后也归零（包括失败、拒绝、拦截步骤）。它最多连续容忍 3 次格式类问题；第 4 次失败后进入 finalizer。格式类问题包括：`parsed.malformed`、无文本、未知工具名、参数不是对象/JSON 解析失败（`normalizeCall` 的 `ProtocolCallError`）。工具已经成功识别但参数不合法（如 Edit 缺 `old_string`）**不是**格式问题：它变成一个 `error` 工具步骤并计入 `maxSteps`，让模型读到具体错误。
+- `formatRetries` 在成功归一化一批工具调用后归零；准备失败/`blocked` 步骤以及已进入执行阶段的步骤（成功或失败）后也会显式归零；`denied` 分支没有显式重置（通常该批归一化时已经是 0）。它最多连续容忍 3 次格式类问题；第 4 次失败后进入 finalizer。格式类问题包括：`parsed.malformed`、无文本、未知工具名、参数不是对象/JSON 解析失败（`normalizeCall` 的 `ProtocolCallError`）。工具已经成功识别但参数不合法（如 Edit 缺 `old_string`）**不是**格式问题：它变成一个 `error` 工具步骤并计入 `maxSteps`，让模型读到具体错误。
 - `prematureClaimRetries` 专门用于“本轮一个工具步骤都没有，但模型正文声称已经执行/读取/完成”的情况，最多 2 次重试；随后追加 `warn` notice：“模型没有调用工具，却声称已经执行了操作；系统没有采信或执行任何内容。” 再走 finalizer。重试提示明确说明“用普通文字写 LoadSkill=… 或 Read(…) 不算调用工具”，要求发出真正的 `<tool_call>`。
 - `isSuspiciousFinal()` 的识别范围更广（在没有调用时触发，且不依赖是否已有步骤）：包含 `<tool_call>`/`<tool_use>`/`<tool_result>` 标签、以“工具结果/tool result/observation/function result：”开头、明显是 `{"ok":true...}` 之类工具 JSON、以“真实工具记录/用户任务/工具记录”开头的记录式输出。命中后**不采信为最终回答**，交给 finalizer。
 - `looksLikeClaimedAction()` 的具体模式包括：以“已执行/已运行/已读取/已写入/已创建/已修改/已编辑/已删除/已替换/已保存/已完成”等中文声称开头；`PowerShell 已执行/运行`；`PS C:\…` 提示符；`执行结果/工具结果/命令输出：`；一行以 `Read|Write|Edit|Delete|PowerShell|ListFiles|LoadSkill` 紧跟 `=`、`(`、`:` 的形式。它只在本轮还没执行任何工具步骤时检查。已有真实工具步骤时，普通文本回答不会再被这条规则拦截；但 `isSuspiciousFinal` 仍可能命中并触发 finalizer。
@@ -652,7 +652,7 @@ _runTurn(thread, run):
 | Read 成功，只读任务 | 无额外 user reminder；tool 结果末尾提示“信息足够时直接中文回答，需要核实可继续调用工具”。 |
 | Read 成功，修改任务 | tool 结果末尾提示“文件还没修改，请继续 Edit/Write；可再次 Read”。 |
 | PowerShell / ListFiles 成功，只读任务 | 用简短英文 user reminder（“The … tool succeeded… Answer concisely in Chinese, or call tools again…”）；不再把长提示附在 tool 消息里。 |
-| PowerShell / ListFiles 成功，修改任务 | 走通用英文/中文提示；`lastToolHint` 为空。 |
+| PowerShell / ListFiles 成功，修改任务 | 走通用中文提示（“工具已成功执行。如果任务还没有完成…”）；`lastToolHint` 为空。 |
 | Write/Edit/Delete 成功 | user reminder：“修改已成功保存。如果所有要求都已完成，请直接告诉用户修改结果；如果确实还有未完成的步骤，可以继续调用工具（包括检查、再次修改或补充文件）。” |
 | LoadSkill 成功 | user reminder：“Skill 已成功加载，完整说明已经放在系统提示和上面的工具结果里。请按它的说明继续完成用户任务；需要时可以继续调用其他工具，完成后直接回答。” |
 | denied / blocked / error | 分别提示尊重决定、不重复被拒绝操作；说明被安全拦截；根据错误重试/换方法。Edit 错误额外提示重新 Read、缩短 `old_string`、全量替换用 `replace_all=true`。 |
@@ -826,7 +826,7 @@ Body: {
 详细说明：
 
 - `mode` 是线程级属性；`review` 为默认。`requiresApproval` 只决定是否先等待用户；它不改变路径是否允许。
-- `Read`/`ListFiles`/`LoadSkill` 在 trusted 下可访问普通的外部路径（数据目录仍不可见，符号链接叶子仍拒绝）；review/workspace 只能访问工作区内。
+- `Read`/`ListFiles` 在 trusted 下可访问普通外部路径（数据目录仍不可见，符号链接叶子仍拒绝），review/workspace 只能访问工作区内；`LoadSkill` 不走路径，只按名称读 SkillsService，始终只返回已保存的 Skill。
 - `PowerShell` 的权限提示不受“工作区内修改”的自动文件权限影响；它始终向用户显示“它并不受工作区沙箱限制”。
 - 审批通过后仍可能在 `execute()` 中失败（哈希变化、文件消失、PowerShell 实际执行失败等）；审批不是“保证成功”的承诺。
 
@@ -898,7 +898,7 @@ Body: {
 - 运行：`cwd` 固定为当前工作区（但 PowerShell 可访问其他地方）；UTF-8 控制台输出；隐藏窗口；`-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass`；命令以 base64 经环境变量传给 UTF-16LE 编码的包装脚本，再 `[ScriptBlock]::Create()` 调用；原始 `$LASTEXITCODE` 非零时以该码退出；异常写 stderr 并 exit 1。
 - 输出上限：运行器分别累积 stdout/stderr 最多 **64 KiB**，超出标记 `stdout_truncated`/`stderr_truncated` 并丢弃后续；工具返回给模型前再把 stdout 截到 4,500 字符、stderr 截到 2,500 字符并保留截断标记。`modelContent` 还包含 `ok`、`exit_code`、`timed_out`、`cancelled`、`duration_ms`、可选 `blocked`、`error`。
 - 结果判定：`ok = exit_code === 0 && !timed_out && !cancelled && !blocked && 没有启动错误`。超时/取消/非零退出都会使工具步骤变为 error（取消最终可能被清理归为 cancelled），并返回说明。
-- 超时：`runPowerShell()` 计时到点后 `taskkill.exe /PID <pid> /T /F` 杀进程树，再 `child.kill()`；abort 信号同样走该路径；Node 事件循环关闭或桌面 Job 关闭时也有兜底。stderr/stdout 不合并，输出顺序不保证交错。
+- 超时：`runPowerShell()` 计时到点后 `taskkill.exe /PID <pid> /T /F` 杀进程树，再 `child.kill()`；abort 信号同样走该路径；桌面 Job 关闭时还有 Job Object 兜底。stderr/stdout 不合并，输出顺序不保证交错。
 - 环境：`sanitizeEnv()` 剔除名称以 `DSH_` 或 `POTATO_` 开头的变量，以及名称包含 `KEY`、`TOKEN`、`SECRET`、`PASS`/`PASSWORD`/`PASSWD`、`CREDENTIAL`、`COOKIE`、`AUTH`、`SESSION` 的变量（大小写不敏感、子串匹配，可能宁可误删如 `MONKEY` 之类的变量）。`POTATO_PS_RUN_B64` 是 sanitize 之后单独加入、运行器解码后立刻移除的内部变量；检查器同样只用 `POTATO_CHECK_B64`。
 - **重要**：以上是静态检查 + 进程级约束，不是操作系统沙箱。详细安全边界见 §5.8。
 
@@ -906,7 +906,7 @@ Body: {
 
 - 参数：`path`（默认 `"."`）、`depth`（整数 1–4，默认 2；不在范围内报错而非夹取）。
 - 目标必须存在且为目录；review/workspace 限于工作区内，trusted 可到普通外部目录，数据目录始终拒绝。
-- 广度优先/深度优先遍历（按目录递归），最多返回 **200** 项（`truncated:true`）；同一目录先目录后文件，分别按名称 `localeCompare` 排序。路径显示：目标在工作区内时相对工作区、以 `/` 分隔；否则绝对路径。
+- 深度优先递归遍历（`visit()` 按目录递归），最多返回 **200** 项（`truncated:true`）；同一目录先目录后文件，分别按名称 `localeCompare` 排序。路径显示：目标在工作区内时相对工作区、以 `/` 分隔；否则绝对路径。
 - 条目形状：目录 `{path:"src/", type:"dir"}`（`path` 带尾斜杠）；文件 `{path, type:"file", size}`；符号链接 `{path, type:"symlink"}`，**不跟随**；不可读目录写 `{path, type:"error", error}`。
 - `.git`、`node_modules`、`.venv`、`venv`、`__pycache__`、`.cache` 会被列出（带 `skipped:true`）但不进入；遍历中遇到数据目录会跳过。不会读取文件内容。
 - 无审批。读取列表不会向 `knownFiles` 写入任何记录。
@@ -978,7 +978,7 @@ Body: {
 6. 若 `reminder` 非空，作为最后一条额外 `user` 消息加入；否则若当前轮有工具事件且没有 `lastToolHint`，使用默认提醒：“请根据上面的真实工具结果继续完成用户任务；如果还需要更多信息或验证，可以继续调用工具（包括再次调用已经成功过的工具）；如果已经完成，直接回答用户。” 若有 `lastToolHint`，它已附在最后一条选中的 tool 消息末尾，不再加默认 user 提醒。
 7. `clipToolContent(content, cap)` 超长时保留前约 `cap-120` 字符并追加“工具结果过长，已截断；请先用已读到的内容，必要时分次 Read 或缩小命令输出”提示。普通/紧凑裁剪的是**给模型的历史**，与 UI 的模型输出完整展开是两回事。
 
-`compact` 只压缩历史对数和工具结果预算，**不裁剪**系统提示、已加载 Skill 全文、当前用户消息。它只在模型调用返回 `LMStudioError.code === 'context_length'` 时触发一次（详见 §5.4.7）；如果上下文主要被系统提示/多个 Skill 全文/大用户任务占满，紧凑重试可能仍失败。
+`compact` 只压缩历史对数和工具结果预算，**不裁剪**系统提示、已加载 Skill 全文、当前用户消息。它对一次普通模型调用最多触发一次：当该调用返回 `LMStudioError.code === 'context_length'` 且该次尚未 compact 时重试（详见 §5.4.7）；如果上下文主要被系统提示/多个 Skill 全文/大用户任务占满，紧凑重试可能仍失败。
 
 #### 5.6.3 工具调用格式与容错解析
 
@@ -1117,7 +1117,7 @@ Body: {
 
 | 操作 / 工具 | 人工审查 `review`（默认） | 工作区内修改 `workspace` | 完全信任 `trusted` |
 |---|---|---|---|
-| `Read`、`ListFiles`、`LoadSkill` | 工作区内自动 | 工作区内自动 | 自动；文件工具可读普通外部路径（数据目录/符号链接叶子仍禁） |
+| `Read`、`ListFiles`、`LoadSkill` | 自动（前两者限于工作区） | 自动（前两者限于工作区） | 自动；`Read`/`ListFiles` 可访问普通外部路径，`LoadSkill` 仍只读 SkillsService；数据目录/符号链接叶子仍禁 |
 | `Write` / `Edit` / `Delete` 工作区内 | **逐次人工确认**后执行 | 自动 | 自动 |
 | `Write` / `Edit` / `Delete` 工作区外 | **阻止**（`ToolBlockedError`） | **阻止**（`ToolBlockedError`） | 自动，但必须先通过 `mutationSafetyReason` 硬保护 |
 | `PowerShell` | **逐次人工确认** | **逐次人工确认**（它不受工作区沙箱限制） | 通过 AST/文本安全阀后自动 |
@@ -1277,7 +1277,7 @@ data: [DONE]
 | `finishReason` | `finish_reason` 或应用值 | 正常为 `stop`/`length` 等；取消时为 `cancelled`；流错误时为 `error`；重启恢复缺省为 `interrupted`；未知时 `null`。 |
 | `usage` | 成功时为归一化对象或 `null` | `{promptTokens, completionTokens, totalTokens, reasoningTokens, outputTokens}`；失败/取消未完成时通常为 `null`。 |
 | `budget` | 对象 | `{reasoning: perChannelBudget, output: perChannelBudget, request: 2 × perChannelBudget}`；即使 usage 缺失也保存，供 UI 分母与长度提示使用。 |
-| `budgetExceeded` | 可选数组 | 仅成功且有分项 usage 时计算；元素 `"reasoning"` / `"output"`，按先 reasoning 后 output 的顺序。 |
+| `budgetExceeded` | 可选数组 | 仅成功且对应 usage 数值存在时计算（有思维链但无 reasoning 明细时无法判断）；元素 `"reasoning"` / `"output"`，按先 reasoning 后 output 的顺序。 |
 | `durationMs` | 数字 | 从请求前到当前/结束的毫秒；流式期间随进度更新；取消/错误时也记录已耗时。 |
 | `streaming` | 布尔 | `true` 表示正在生成；`_cleanupRun` 和恢复流程保证最终不会残留 `true`。 |
 | `createdAt` | ISO | 事件创建/请求开始时间；恢复时用它估 `durationMs`。 |
@@ -1340,7 +1340,7 @@ LM Studio ──SSE(text/event-stream)──▶ Node _chat / model 事件（内�
 - **不是浏览器增量协议**：每次轮询都返回完整 public thread。所谓“增量同步”发生在前端：`timelineRenderKey()` 把模型的可变文本（`content`/`reasoning`/`durationMs`）剔除后比较结构；结构 key 相同就只调用 `syncLiveModelCards()`，不会重建用户气泡/工具卡/审批按钮，也不会触发入场动画或让文字淡入。结构变化（新事件、步骤状态、usage/finishReason 等）才重建。
 - **流式卡片**：当 `renderTimeline()` 看到 `streaming` 模型事件，设置 `modelAutoOpen[ev.id]=true`，默认展开；用户手动点击设置 `modelOverrides[ev.id]` 覆盖（可折叠/重开，原地切换类，不重建、不跳滚动、不丢焦点）。完成后的自动展开状态保留在本次页面会话；刷新页面后历史模型卡片默认折叠（除非再次流式）。
 - **延迟**：轮询周期 120 ms + 网络/序列化/渲染时间；不是后端主动推送，所以显示是“近实时”。每块进入 Node 后立即更新内存事件；磁盘节流（约 120 ms）只影响崩溃恢复能保留多少内容，不限制 HTTP 轮询看到的内存最新值。页面在后台时浏览器定时器可能被节流，这不是精确的 120 ms 保证。
-- **UI 文本完整性**：`.model-thought` 与 `.model-raw` 的 `max-height` 被覆盖为 `none`，长输出完整展开并只在卡片内滚动整个对话；标题预览 140 字符与折叠态摘要只是入口摘要。模型输出不再受前端字符截断（工具详情仍有 2,600/3,800 字符显示上限，见 §6.7）。
+- **UI 文本完整性**：`.model-thought` 与 `.model-raw` 的 `max-height` 被覆盖为 `none`，长输出完整展开并随整个对话区域滚动；标题预览 140 字符与折叠态摘要只是入口摘要。模型输出不再受前端字符截断（工具详情仍有 2,600/3,800 字符显示上限，见 §6.7）。
 - **取消/断线**：取消后后台 abort 请求、保留已到达的部分并标 `cancelled`；流中断保留部分并标 `error`；重启后标 `interrupted`。这三种都不会产生 `assistant` 最终回答（用户重新发送或继续）。前端轮询看到线程不再忙时停止；`_cleanupRun` 保证不会卡在流式状态。
 
 ### 6.4 思维链 / 正文分离要点
@@ -1484,13 +1484,16 @@ POST body.max_tokens = requestBudget
 
 ### 7.2 什么计入 `maxSteps`
 
+下表按“本轮继续执行”的通常路径列出。每个模型发起的工具调用在**走完正常处理流程**时都会消耗一个名额；用户取消、服务关闭或未捕获异常会立即结束整个回合，不会再用 `stepsUsed` 决定是否继续，步骤随后按清理规则归为 cancelled/错误。
+
 | 动作 | 是否计入 | 说明 |
 |---|---|---|
 | 模型发起的工具调用成功执行 | ✅ +1 | 包括 `LoadSkill`、重复调用。 |
 | 模型发起的工具调用准备失败（`ToolInputError`，参数/文件/语法错误） | ✅ +1 | 生成 `error` 工具步骤，模型读到错误后可修正。 |
 | 模型发起的调用被安全策略拦截（`ToolBlockedError`） | ✅ +1 | 生成 `blocked` 步骤。 |
 | 模型发起的调用被用户拒绝 | ✅ +1 | 生成/保留 `denied` 步骤；`_runTurn()` 唤醒后计数。 |
-| 模型发起的 PowerShell 执行失败/超时/取消 | ✅ +1 | 执行结果 `ok:false`；取消时步骤归 cancelled，但已开始执行前已计步（清理不退回）。 |
+| 模型发起的 PowerShell 执行失败/超时 | ✅ +1 | 执行结果 `ok:false`，步骤 `error`。 |
+| 用户取消正在执行的 PowerShell/工具 | 本轮直接结束 | 步骤归 `cancelled`；`_runTurn` 在取消检查处返回，不再继续消耗名额；不是“取消后可继续”的场景。 |
 | 自动补读（`auto:true` 的 Read） | ❌ | harness 内部步骤；不占步数，不阻断原调用。即使自动补读失败，也不额外计步。 |
 | finalizer 的模型调用 | ❌ | 只产生 `model` 事件、计入 `thread.usage`，不是工具步骤。 |
 | 未知工具名/参数不是对象/参数 JSON 解析失败（`ProtocolCallError`） | ❌ | 整批不执行，属于格式重试；不产生工具步骤。 |
@@ -1504,8 +1507,8 @@ POST body.max_tokens = requestBudget
 1. `parseModelOutput()` 返回 `calls[]`（多个 `<tool_call>` 块或一个数组）。
 2. Agent 先把所有 call 逐一 `normalizeCall()`。只有全部成功才把 `normalized` 赋给 `pendingCalls`；如果中途发现未知工具/参数结构错误，整批丢弃，`formatRetries++`，提示模型修正，**此前已归一化的调用也不会执行**。
 3. `pendingCalls.shift()` 按解析顺序逐个执行。每个调用可以是不同工具；若其中一步需审批，循环在该步等待，后续步骤继续保持 pending，批准/拒绝后再继续。
-4. 每个实际处理的调用都会 `stepsUsed++`；每步结束后 `_nextStepGuidance()` 于下一轮模型调用时生效（等待队列中还有 pending 时不会提前构建消息）。
-5. 若工具步骤正常失败/被拒/被拦截，循环继续处理 pending 中的下一个；若发生未捕获异常或用户取消/服务关闭，本轮立即结束，剩余 pending 不再执行（也不会产生单独通知）。
+4. 正常走完一个调用处理（成功、失败、被拒、被拦截、准备失败）都会 `stepsUsed++`；每步结束后 `_nextStepGuidance()` 于下一轮模型调用时生效（等待队列中还有 pending 时不会提前构建消息）。取消/未捕获异常则立即结束本轮，不再继续。
+5. 若工具步骤正常失败/被拒/被拦截，循环继续处理 pending 中的下一个；若发生未捕获异常或用户取消/服务关闭，本轮立即结束，剩余 pending 不再执行（不会为每个剩余调用生成单独步骤/提示；取消或错误仍有本轮的总 notice）。
 6. 没有“调用了多个工具就免计步数”的优惠；默认 `maxSteps=12` 表示本次用户消息最多处理 12 个模型发起的工具步骤（不是 12 轮模型调用，也不含 auto Read/finalizer）。
 
 ### 7.4 上限到达时的精确行为
@@ -1523,7 +1526,7 @@ POST body.max_tokens = requestBudget
   - 若已有成功步骤 → `_generateFinal()` 最多两次（通常一次成功）生成最终回答；若存在被跳过的调用，`note` 会被放入 finalizer 的用户消息（`重要提示：…没有执行，不要声称它们已经完成。`）；
   - 注意：**不会再多发一次普通 Agent 请求让模型自行决定“已完成”**；到上限就进入 finalizer 总结。测试在 `maxSteps=2`、两次 Read 后观察到 3 次模型请求 = 2 次工具调用请求 + 1 次 finalizer。
 - 如果恰好是在最后一个 pending 调用执行完后达到上限（没有剩余 pending），同样会进入 finalizer，但 notice 不带“剩余 K 个”后缀，也没有 finalizer note。
-- 用户随后发送“继续”是新 turn；旧 pending 调用不会被自动补发，模型需要根据历史重新计划。历史中包含上一轮的最终 assistant 和真实工具记录，但原始未执行调用不会作为已执行结果进入。
+- 用户随后发送“继续”是新 turn；旧 pending 调用不会被自动补发，模型需要根据历史重新计划。历史中包含上一轮的最终 `assistant` 文本和更早的完成轮对，但**不会**包含上一轮的工具步骤记录或旧 pending 调用；原始未执行调用也不会作为已执行结果进入。
 
 示例：
 
@@ -1533,7 +1536,7 @@ POST body.max_tokens = requestBudget
 
 ### 7.5 重复调用、写后继续与停顿恢复
 
-- **重复成功**：同一轮可以多次 `Read`/`ListFiles`/PowerShell等同一参数；每次都会实际执行并计入步数；旧的“重复步骤”notice/拦截不存在。
+- **重复成功**：同一轮可以多次 `Read`/`ListFiles`/`PowerShell` 等同一参数；每次都会实际执行并计入步数；旧的“重复步骤”notice/拦截不存在。
 - **重复失败**：同一失败调用可重复尝试到上限；不按签名提前停止。测试覆盖 3 次失败 Read + 1 次成功 Read，4 个步骤全部执行。
 - **多调用写后继续**：`Write` 成功后会收到 reminder，允许继续；测试中 `Write` → `Read` 同轮执行并最终回答。修改成功不会自动收尾，也不会阻止模型继续修改。
 - **权限仍每一步生效**：重复调用不代表绕过审批；同一 PowerShell 在 review/workspace 下每次仍要确认；同一文件每次 Write/Edit 仍检查先读与哈希；每次 denied 仍记录为用户拒绝。
@@ -1665,13 +1668,13 @@ UI（`app.js` 的 Skills dialog）：
 - `skills.test.mjs`：CRUD、frontmatter（CRLF、引号、无 frontmatter）、导入解析、大小/名称校验。
 - `agent-http.test.mjs`：Skills API 创建/更新/删除；验证运行/审批期间设置/模式被锁，但 Skills 更新在空闲时正常；自动 Skill 名称推断 + 后续系统提示包含 Skill 正文（`requests[2].messages[0].content` 含 `## 要求`）。
 - `tools.test.mjs`：LoadSkill 返回内容、未知名称报错。
-- `live-smoke.mjs` 场景 5：真实模型从 `LoadSkill {}` 自动补全到“回答格式”、加载后回答。
+- `live-smoke.mjs` 场景 5：真实模型加载「回答格式」Skill 并生成回答（`docs/LIVE_TEST_REPORT.md` 记录了一次从 `LoadSkill {}` 自动补全名称的旧运行）。
 
 ---
 
 ## 9. 测试体系
 
-> 本次文档工作没有执行任何测试；以下计数来自当前 `test/unit` 源码中的 `test(...)` 声明。README 记载当前为“52 项”，`docs/LIVE_TEST_REPORT.md` 的 “33 / 33” 是 2026-12-17 的旧记录。当前未提交的流式改动也包含新测试 `test/unit/streaming-budget.test.mjs` 与 `test/streaming-ui-smoke.mjs`。
+> 本次文档工作没有执行任何测试；以下计数来自当前 `test/unit` 源码中的 `test(...)` 声明。README 记载当前为“52 项”，`docs/LIVE_TEST_REPORT.md` 的 “33 / 33” 是 2026-12-17 的旧记录。本轮流式改动对应的测试也包含 `test/unit/streaming-budget.test.mjs` 与 `test/streaming-ui-smoke.mjs`。
 
 ### 9.1 测试入口与命令
 
@@ -1907,11 +1910,11 @@ dist/
 
 ### 11.1 模型、生成与上下文
 
-- **单路预算不是硬隔离**：LM Studio OpenAI 兼容接口只有共享 `max_tokens`；思维链可能吃掉正文额度。`budgetExceeded` 只是 usage 事后标记，不阻止超限；无分项 usage 时也不会显示该提示。
-- **token 依赖服务端明细**：没有 reasoning token 明细就没有分项显示；应用不会用字符数冒充 token。不同 LM Studio/模型对 `completion_tokens_details` 的支持可能不同。`thread.usage` 只有总 prompt/completion，没有分项合计。
+- **单路预算不是硬隔离**：LM Studio OpenAI 兼容接口只有共享 `max_tokens`；思维链可能吃掉正文额度。`budgetExceeded` 只是 usage 事后标记，不阻止超限；若模型产生了思维链但服务未返回 reasoning 明细，则无法判断单路是否超限（没有思维链时，输出量可由 `completion_tokens` 直接比较）。
+- **token 依赖服务端明细**：没有 reasoning 明细且模型确实产生了思维链时，分项无法计算；应用不会用字符数冒充 token。若完全没有思维链，`outputTokens` 会直接取 `completionTokens`，因此 UI 仍可显示输出 tokens/预算。不同 LM Studio/模型对 `completion_tokens_details` 的支持可能不同。`thread.usage` 只有总 prompt/completion，没有分项合计。
 - **无 tokenizer / 上下文预检**：应用不知道真实 token 数，只按字符预算裁剪历史/工具结果；`context_length` 错误靠正则识别，可能漏判；识别到后只做一次紧凑重试，且紧凑模式**不缩系统提示、当前用户消息、已加载 Skill 全文**，所以仍可能失败。`2 × maxOutputTokens` 不按模型上下文裁剪，可能大于加载模型的上下文。
 - **推理无空闲超时**：LM Studio 卡住或生成很慢时，请求会一直等到网络断开/用户停止/服务关闭。`listModels` 的 3.5–5 秒超时只用于模型发现，不适用于聊天推理。
-- **finalizer 是额外模型调用且视野有限**：它只看任务、步骤记录、可选 note；不看完整对话、思维链、日志之外的历史，也**不注入 Skill 全文**。因此触发上限/格式/伪造拦截后，回答可能更模板化，Skill 精细格式可能丢失。没有任何成功步骤时直接确定性兜底，不再让模型“从错误记录里编答案”。finalizer 不可用/被上下文限制时也会回退。
+- **finalizer 是额外模型调用且视野有限**：它只看任务、步骤记录、可选 note；不看完整对话、思维链或更长的历史，也**不注入 Skill 全文**。因此触发上限/格式/伪造拦截后，回答可能更模板化，Skill 精细格式可能丢失。没有任何成功步骤时直接确定性兜底，不再让模型“从错误记录里编答案”。finalizer 不可用/被上下文限制时也会回退。
 - **模型质量是上限**：2B 模型可能选错工具、遗漏步骤、重复循环、不遵循 Skill 格式、给出不准确事实。协议适配只能提高可用性，不能保证正确性。live smoke 对 Skill 场景也明确不保证格式。
 - **不是 OpenAI 原生 tool calling**：`tools`/`tool_choice` 不发送，`delta.tool_calls` 不解析；模型必须按提示输出文本 `<tool_call>`。`finish_reason: tool_calls` 无特殊处理；裸 JSON 或 Markdown 代码围栏里的调用不会被识别（代码围栏包围完整 `<tool_call>` 可以）。
 - **解析器边界**：宽容但不完备；完整标签块内字符串若含字面 `</tool_call>`，正则会提前截断；部分块坏、部分块好时，好块仍执行且坏块错误可能被忽略；不支持任意损坏 JSON 的语义修复。
@@ -1930,7 +1933,7 @@ dist/
 - **Read/ListFiles 限制**：Read 只读 UTF-8 ≤1.2 MB 且无 NUL 的文件；二进制/其他编码只能借 PowerShell；单行超 5,000 字符仍整行返回；Read 分页不是全文自动注入。ListFiles 只列 200 项、深度 4、不跟符号链接、跳过常见依赖目录。
 - **缺少自动读取的泛化**：自动补读只针对“请先调用 Read/请重新调用 Read”的 Edit/Write/Delete 错误；新文件 Write、参数错误、路径越界、权限错误不触发。同一 `工具:路径` 的自动补读尝试受集合限制。
 - **Skills 运行中可变**：没有运行锁；改名/删除可使已加载 Skill 在后续调用消失，改内容会立即影响后续注入；finalizer 不看全文；超过 9,000 字符的工具结果被截断；加载多个大 Skill 可能撑爆上下文。Skills 是全局的，切换工作区不清空。
-- **Windows/回环假设**：PowerShell 工具、进程树终止、桌面壳以 Windows 为目标；`POTATO_HOST` 可被用户改成非回环，但没有 TLS/登录/CSRF 以外认证；`/api/health` 未鉴权（只暴露名称/版本）。
+- **Windows/回环假设**：PowerShell 工具、进程树终止、桌面壳以 Windows 为目标；`POTATO_HOST` 可被用户改成非回环，但没有 TLS、登录或基于用户的认证；页面内嵌的共享 token 不是远程访问控制；`/api/health` 未鉴权（只暴露名称/版本）。
 - **默认工作区路径不一致**：桌面设置“使用默认工作区”使用 `bootstrap.app.defaultWorkspace`（包内 `app\workspace`，实际不存在）而非 `文档\PotatoAgent\workspace`，见 §10.6；这是 UI/元数据 bug，不是数据丢失。
 
 ### 11.3 前端、传输与显示
@@ -1957,11 +1960,11 @@ dist/
 
 ### 11.5 测试、构建与文档漂移
 
-- **当前测试未由本文执行**：`test/unit` 的 52 个声明可数，但本次无法确认当前工作区最新一轮是否全部通过；README 声称通过。尤其未提交的新流式改动应重新运行 `npm test` 与 `node test/streaming-ui-smoke.mjs`。
+- **当前测试未由本文执行**：`test/unit` 的 52 个声明可数，但本次无法确认当前工作区最新一轮是否全部通过（README 只列出 52 项，没有给出最新运行结果）。尤其本轮流式改动应重新运行 `npm test` 与 `node test/streaming-ui-smoke.mjs`。
 - **当前 `dist` 早于源码**：见 §10.2；直接运行现有 exe 不会获得本轮 SSE/model 事件/预算/重复调用政策；`start.cmd` 或 `build.cmd` 需重建。`-ForLaunch` 不重建 ZIP，若旧 ZIP 仍在 `dist` 下会保留旧包；发布前用完整构建或删除旧 ZIP 后重建。
 - **增量判断不追踪所有输入**：`build-desktop.ps1 -ForLaunch` 的 freshness 列表不含 tests、README、构建脚本自身等；只改测试或 README 不会触发桌面重建（这通常合理，但改构建脚本/文档需注意）。Node 版本/来源也不在比较内。
 - **`desktop/PACKAGE-README.txt` 过时**：旧“一轮只落盘一次…”会在每次构建被复制到分发包；在修正前，分发包内 README 与当前源码不一致。
-- **README 的 8192 请求描述不准确**；`docs/LIVE_TEST_REPORT.md` 是旧版 33 项、旧结束/重复政策历史。当前 `docs/screenshots` 也是旧界面/旧测试时点的截图，可能不反映最新卡片。
+- **README 的 8192 请求描述不准确**；`docs/LIVE_TEST_REPORT.md` 是旧版 33 项、旧结束/重复政策历史。`docs/screenshots` 的截图来自更早版本，本次没有作为图像打开核对，可能与最新 UI 不完全一致。
 - **构建信息与版本**：`BUILD-INFO` 自报 Node v26.15.0、exe 63.2 MB；版本号在多处手写，没有单一版本源；发版容易漏同步。`package.json` 的 `engines` 不被运行时代码强制检查；`start.cmd`/`build-desktop.ps1` 只检查 `node`/`dotnet` 命令存在。
 - **测试范围**：`npm test` 不含 UI smoke、live、desktop；没有覆盖率门槛/CI；真实 LM Studio 的 tokenizer/usage 细节与 2B 输出质量不可由假 LM 测试完全代表；PowerShell 绕过/误报、多标签、非回环部署、旧 state 迁移、长会话压力、并发线程等未覆盖。
 

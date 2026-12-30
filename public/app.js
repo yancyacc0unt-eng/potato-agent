@@ -680,17 +680,29 @@
   function announceThreadState(thread) {
     if (!thread || !$('timeline-status')) return;
     let message = '';
-    if (hasStreamingModel(thread)) {
+    let key = '';
+    if (thread.status === 'waiting_approval') {
+      message = '有一个操作等待你的确认';
+      key = `approval:${thread.pendingStepId || ''}`;
+    } else if (hasStreamingModel(thread)) {
+      const streaming = [...thread.events].reverse().find((ev) => ev.type === 'model' && ev.streaming);
       message = '模型开始输出';
+      key = `stream:${streaming?.id || ''}`;
     } else if (thread.status === 'error') {
       message = '模型输出出错';
+      key = `error:${thread.id}:${thread.updatedAt || ''}`;
     } else {
       const last = thread.events[thread.events.length - 1];
-      if (last?.type === 'assistant') message = '模型输出完成';
-      else if (last?.type === 'notice' && /任务已停止/.test(last.content || '')) message = '任务已停止';
+      if (last?.type === 'assistant') {
+        message = '模型输出完成';
+        key = `done:${last.id}`;
+      } else if (last?.type === 'notice' && /任务已停止/.test(last.content || '')) {
+        message = '任务已停止';
+        key = `stop:${last.id}`;
+      }
     }
-    if (!message || message === state.lastAnnouncement) return;
-    state.lastAnnouncement = message;
+    if (!message || !key || key === state.lastAnnouncement) return;
+    state.lastAnnouncement = key;
     $('timeline-status').textContent = message;
   }
 
@@ -735,8 +747,8 @@
       // Same structure: update only the live model cards, leaving the rest of
       // the DOM (hover/focus/scroll state) untouched.
       const wasNearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 150;
-      syncLiveModelCards(thread);
-      if (state.forceScroll || wasNearBottom) {
+      const changed = syncLiveModelCards(thread);
+      if (state.forceScroll || (changed && wasNearBottom)) {
         state.forceScroll = false;
         scrollTimelineToBottom();
       }
@@ -908,7 +920,7 @@
 
     return `<article class="event event-model" data-event-id="${escapeHtml(ev.id)}" data-model-body-sig="${escapeHtml(bodySig)}">
       <div class="model-card${open ? ' open' : ''}${streaming ? ' streaming' : ''}${cancelled ? ' cancelled' : ''}">
-        <button class="model-head" type="button" data-model-toggle="${escapeHtml(ev.id)}" aria-expanded="${open ? 'true' : 'false'}" aria-controls="${escapeHtml(bodyId)}">
+        <button class="model-head" type="button" data-model-toggle="${escapeHtml(ev.id)}" aria-label="模型输出，展开或收起详情" aria-expanded="${open ? 'true' : 'false'}" aria-controls="${escapeHtml(bodyId)}">
           <span class="model-icon" aria-hidden="true">${icon('thought')}</span>
           <span class="model-title-wrap">
             <span class="model-title-line">
@@ -929,6 +941,7 @@
 
   function syncLiveModelCards(thread) {
     const articles = [...$('timeline').querySelectorAll('.event-model')];
+    let changed = false;
     for (const ev of thread.events) {
       if (ev.type !== 'model') continue;
       const article = articles.find((node) => node.dataset.eventId === ev.id);
@@ -939,34 +952,40 @@
       const previewText = modelPreviewText(ev);
       const previewEl = article.querySelector('.model-preview');
       if (previewEl) {
-        if (previewEl.textContent !== previewText) previewEl.textContent = previewText;
-        previewEl.hidden = !previewText;
+        if (previewEl.textContent !== previewText) { previewEl.textContent = previewText; changed = true; }
+        const hidePreview = !previewText;
+        if (previewEl.hidden !== hidePreview) { previewEl.hidden = hidePreview; changed = true; }
       }
       const badge = article.querySelector('.model-reasoning-badge');
-      if (badge) badge.hidden = !String(ev.reasoning ?? '').trim();
+      if (badge) {
+        const hideBadge = !String(ev.reasoning ?? '').trim();
+        if (badge.hidden !== hideBadge) { badge.hidden = hideBadge; changed = true; }
+      }
       const body = article.querySelector('.model-body');
       if (!body) continue;
       const sig = modelBodySignature(ev);
       if (article.dataset.modelBodySig !== sig) {
         body.innerHTML = modelBodyHtml(ev);
         article.dataset.modelBodySig = sig;
+        changed = true;
         continue;
       }
       const reasoning = String(ev.reasoning ?? '').trim();
       const content = String(ev.content ?? '').trim();
       if (reasoning) {
         const pre = body.querySelector('.model-thought');
-        if (pre && pre.textContent !== reasoning) pre.textContent = reasoning;
+        if (pre && pre.textContent !== reasoning) { pre.textContent = reasoning; changed = true; }
         const meta = body.querySelector('[data-model-count="reasoning"]');
         if (meta) meta.textContent = `${reasoning.length.toLocaleString('zh-CN')} 字符`;
       }
       if (content) {
         const pre = body.querySelector('.model-raw');
-        if (pre && pre.textContent !== content) pre.textContent = content;
+        if (pre && pre.textContent !== content) { pre.textContent = content; changed = true; }
         const meta = body.querySelector('[data-model-count="content"]');
         if (meta) meta.textContent = `${content.length.toLocaleString('zh-CN')} 字符`;
       }
     }
+    return changed;
   }
 
   function toolSubject(ev) {

@@ -342,9 +342,11 @@ export class AgentService {
 
   async _chat(thread, run, messages, { temperature, purpose = 'agent' } = {}) {
     const settings = this.getSettings();
-    // The configured value is a per-channel budget: the chain of thought and
-    // the actual answer each get the full amount, so thinking cannot starve the
-    // answer. The request asks for the sum of both channels.
+    // The configured value is the nominal per-channel target. LM Studio accepts
+    // only one shared max_tokens, so the request asks for 2× to let both the
+    // chain of thought and the answer use the full target. A channel that
+    // exceeds its target can borrow from the other; usage is reported separately
+    // and such an overrun is flagged with budgetExceeded once the stream ends.
     const perChannelBudget = Math.max(1, Number(settings.maxOutputTokens) || 650);
     const requestBudget = perChannelBudget * 2;
     const startedAt = Date.now();
